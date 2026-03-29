@@ -1,0 +1,294 @@
+/**
+@page model_decompiler Borealis Model Decompiler
+
+@tableofcontents
+
+This document describes how to use the model decompiler to convert loaded MDL models back to ASCII format.
+
+@section decompiler_overview Overview
+
+The model decompiler (also known as the ASCII writer) enables round-trip editing workflows where models can be:
+1. Loaded from binary or ASCII MDL files
+2. Modified programmatically
+3. Written back to ASCII MDL format
+
+The output is compatible with the NWN toolset and can be re-imported into the game or loaded by this library.
+
+@section decompiler_quick_start Quick Start
+
+@code{.cpp}
+#include <borealis/nwn/mdl/Mdl.hpp>
+#include <fstream>
+
+using namespace borealis::nwn::mdl;
+
+// Load a model
+MdlLoader loader;
+auto result = loader.loadFromFile("model.mdl");
+if (!result) {
+    std::cerr << "Failed to load: " << result.error().message << "\n";
+    return;
+}
+
+// Write to ASCII format
+auto writeResult = writeAscii(*result);
+if (writeResult) {
+    // Save to file
+    std::ofstream out("model_decompiled.mdl");
+    out << *writeResult;
+}
+@endcode
+
+@section decompiler_options Write Options
+
+The `WriteOptions` struct controls output formatting:
+
+@code{.cpp}
+struct WriteOptions {
+    int floatPrecision{6};       // Decimal places for floats (default: 6)
+    bool includeComments{false}; // Include part-number comments (default: false)
+};
+@endcode
+
+@subsection precision_option Float Precision
+
+Controls the number of decimal places for floating-point values:
+
+@code{.cpp}
+WriteOptions options;
+options.floatPrecision = 4;  // Use 4 decimal places
+
+auto result = writeAscii(model, options);
+@endcode
+
+Lower precision produces smaller files but may lose accuracy. The default of 6 decimal places is sufficient for most use cases.
+
+@subsection comments_option Comments
+
+When enabled, includes part-number comments in the output:
+
+@code{.cpp}
+WriteOptions options;
+options.includeComments = true;
+
+// Output will include:
+// node trimesh body
+//   parent torso
+//   #part-number 5
+//   ...
+@endcode
+
+@section decompiler_output Output Format
+
+The decompiler outputs standard NWN ASCII MDL format:
+
+@code
+#BLENDERMODEL ASCII
+filedependency modelname.blend
+newmodel modelname
+setsupermodel modelname supermodel
+classification character
+setanimationscale 1
+ignorefog 0
+
+#MAXGEOM ASCII
+beginmodelgeom modelname
+  node dummy modelname
+    parent NULL
+  endnode
+  node trimesh body
+    parent modelname
+    position 0 0 0
+    orientation 0 0 1 0
+    bitmap texture_name
+    diffuse 0.8 0.8 0.8
+    ambient 0.2 0.2 0.2
+    specular 0 0 0
+    shininess 1
+    verts 100
+      0.1 0.2 0.3
+      ...
+    tverts 100
+      0.5 0.5 0
+      ...
+    faces 50
+      0 1 2 1 0 1 2 0
+      ...
+  endnode
+endmodelgeom modelname
+
+newanim walk modelname
+  length 1.333
+  transtime 0.25
+  animroot modelname
+  event 0.5 footstep
+  node dummy modelname
+    parent NULL
+    positionkey 2
+      0 0 0 0
+      1.333 0 0 1
+  endnode
+doneanim walk modelname
+
+donemodel
+@endcode
+
+@section decompiler_supported_features Supported Features
+
+@subsection node_types_supported Node Types
+
+All 10 node types are fully supported:
+
+| Node Type | Output |
+|-----------|--------|
+| `dummy` | Transform only |
+| `light` | Color, radius, multiplier, flare properties |
+| `emitter` | All 40+ emitter properties and flags |
+| `camera` | Transform only |
+| `reference` | Reference model name, reattachable flag |
+| `trimesh` | Full mesh data with materials |
+| `skin` | Mesh data plus bone weights |
+| `animmesh` | Mesh data plus vertex animation sets |
+| `danglymesh` | Mesh data plus constraints, displacement, tightness |
+| `aabb` | Mesh data (AABB tree computed at load time) |
+
+@subsection mesh_data_output Mesh Data
+
+For mesh nodes, the following data is output:
+- Vertices (`verts`)
+- Texture coordinates (`tverts`, `tverts1` for multiple UV channels)
+- Vertex colors (`colors`)
+- Faces with vertex/texture indices and surface material
+- Material properties (diffuse, ambient, specular, shininess)
+- Texture names (bitmap)
+- Render flags (render, shadow, beaming, transparencyhint)
+
+@subsection animation_output Animation Data
+
+Animations include:
+- Animation metadata (length, transition time, root node)
+- Events with timestamps
+- Node hierarchy with keyframe data
+- Position, orientation, and scale keyframes
+- Emitter-specific animated properties (birthrate, alpha, size, color keys)
+
+@section decompiler_mesh_format Mesh Vertex Format
+
+The decompiler outputs mesh vertices in expanded form, where each face corner has its own vertex. This means vertex and texture vertex indices in the faces will typically be identical:
+
+@code
+faces 2
+  0 1 2 1 0 1 2 0
+  3 4 5 1 3 4 5 0
+@endcode
+
+This format is larger than shared-vertex format but is always correct and compatible with the NWN toolset.
+
+@section decompiler_quaternion_format Quaternion Format
+
+Orientations are stored internally as quaternions but output in axis-angle format as required by the MDL format:
+
+@code
+orientation x y z angle
+@endcode
+
+Where `(x, y, z)` is the normalized rotation axis and `angle` is in radians.
+
+@section decompiler_examples Examples
+
+@subsection example_modify_export Modify and Export
+
+@code{.cpp}
+MdlLoader loader;
+auto result = loader.loadFromFile("original.mdl");
+if (!result) return;
+
+Model& model = *result;
+
+// Modify the model
+model.name = "modified_model";
+
+// Find and modify a specific node
+if (auto* node = model.findNode("body")) {
+    auto& base = node->base();
+    base.position.z += 10.0f;  // Move up
+}
+
+// Export
+auto output = writeAscii(model);
+if (output) {
+    std::ofstream("modified.mdl") << *output;
+}
+@endcode
+
+@subsection example_batch_convert Batch Conversion
+
+@code{.cpp}
+void convertBinaryToAscii(const std::filesystem::path& inputDir,
+                          const std::filesystem::path& outputDir) {
+    MdlLoader loader;
+    WriteOptions options;
+    options.floatPrecision = 6;
+
+    for (const auto& entry : std::filesystem::directory_iterator(inputDir)) {
+        if (entry.path().extension() == ".mdl") {
+            auto result = loader.loadFromFile(entry.path());
+            if (result) {
+                auto ascii = writeAscii(*result, options);
+                if (ascii) {
+                    auto outPath = outputDir / entry.path().filename();
+                    std::ofstream(outPath) << *ascii;
+                    std::cout << "Converted: " << entry.path().filename() << "\n";
+                }
+            }
+        }
+    }
+}
+@endcode
+
+@subsection example_memory_roundtrip Memory Round-Trip
+
+@code{.cpp}
+// Load from memory
+MdlLoader loader;
+ModelDataMap rawModels;
+rawModels["mymodel"] = { modelData.data(), modelData.size() };
+
+auto loadResult = loader.loadFromMemory("mymodel", rawModels);
+if (!loadResult) return;
+
+// Convert to ASCII string
+auto asciiResult = writeAscii(*loadResult);
+if (!asciiResult) return;
+
+const std::string& asciiData = *asciiResult;
+
+// The ASCII string can be:
+// - Saved to file
+// - Sent over network
+// - Stored in database
+// - Re-parsed by the library
+@endcode
+
+@section decompiler_limitations Limitations
+
+@subsection aabb_tree AABB Tree Data
+
+AABB collision tree data is not written to the ASCII output. The AABB tree is automatically computed when the model is loaded, so this data is regenerated on import.
+
+@subsection binary_specific Binary-Specific Data
+
+Some binary format-specific data is not preserved:
+- Raw controller key/data arrays (parsed controllers are output instead)
+- Binary mesh optimization hints
+- Padding and alignment data
+
+@subsection precision_loss Floating-Point Precision
+
+Due to floating-point representation and the configurable precision setting, very small differences may occur between original and decompiled values. Use `floatPrecision >= 6` to minimize this.
+
+@see borealis::nwn::mdl::writeAscii
+@see borealis::nwn::mdl::WriteOptions
+@see borealis::nwn::mdl::Model
+
+*/

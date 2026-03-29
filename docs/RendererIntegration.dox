@@ -1,0 +1,1133 @@
+/**
+@page renderer_integration Renderer Integration Guide
+
+@tableofcontents
+
+This document describes how to integrate the `borealis_nwn_mdl` library with your custom renderer.
+
+@section quick_start Quick Start
+
+@code{.cpp}
+#include <borealis/nwn/mdl/Mdl.hpp>
+
+using namespace borealis::nwn::mdl;
+
+// Load a model from file
+MdlLoader loader;
+auto result = loader.loadFromFile("path/to/model.mdl");
+if (!result) {
+    std::cerr << "Failed to load: " << result.error().message << "\n";
+    return;
+}
+Model& model = *result;
+
+// Load a model from raw data (e.g., from an archive)
+ModelDataMap rawModels;
+rawModels["mymodel"] = { modelData.data(), modelData.size() };
+rawModels["supermodel"] = { superData.data(), superData.size() }; // Include supermodels
+auto result2 = loader.loadFromMemory("mymodel", rawModels);
+@endcode
+
+@section lazy_loading Lazy Loading with Dependency Resolution
+
+When loading from archives, you may not know which supermodels are needed upfront. The library supports lazy loading by telling you which dependencies are missing:
+
+@code{.cpp}
+MdlLoader loader;
+ModelDataMap rawModels;
+
+// Start with just the model you want to load
+rawModels["c_reddrg"] = loadFromArchive("c_reddrg.mdl");
+
+// Try to load; will tell you what's missing
+auto result = loader.loadFromMemoryWithDeps("c_reddrg", rawModels);
+
+while (result.needsMoreData()) {
+    // Load missing dependencies
+    for (const auto& missing : result.missingModels) {
+        std::cout << "Loading missing dependency: " << missing << "\n";
+        rawModels[missing] = loadFromArchive(missing + ".mdl");
+    }
+    // Retry
+    result = loader.loadFromMemoryWithDeps("c_reddrg", rawModels);
+}
+
+if (result.failed()) {
+    std::cerr << "Error: " << result.error->message << "\n";
+    return;
+}
+
+Model& model = *result.model;
+@endcode
+
+@subsection dependency_api Dependency Resolution API
+
+@code{.cpp}
+// Get supermodel name from raw data (quick parse, doesn't load full model)
+Result<std::string> getSupermodelName(std::span<const std::byte> data);
+
+// Get all missing dependencies recursively (in load order, most ancestral first)
+Result<std::vector<std::string>> getMissingDependencies(
+    std::string_view modelName,
+    const ModelDataMap& rawModels
+);
+
+// Load with dependency checking
+LoadFromMemoryResult loadFromMemoryWithDeps(
+    std::string_view modelName,
+    const ModelDataMap& rawModels
+);
+
+// LoadFromMemoryResult provides:
+// - result.success()       true if model loaded
+// - result.needsMoreData() true if dependencies missing
+// - result.failed()        true if error occurred
+// - result.model           the loaded model (if success)
+// - result.missingModels   list of missing model names (if needsMoreData)
+// - result.error           error details (if failed)
+@endcode
+
+@section model_structure Model Structure
+
+@subsection node_hierarchy Node Hierarchy
+
+Models are organized as a tree of nodes starting from `model.rootNode`. Each node has:
+- `base()` returns `NodeBase` with common properties (name, position, orientation, scale, children)
+- `type` is a `NodeType` enum indicating the node's purpose
+- `data` is a `std::variant` (NodeVariant) containing type-specific data
+
+@code{.cpp}
+void traverseNodes(const Node* node, const glm::mat4& parentTransform) {
+    if (!node) return;
+
+    const auto& base = node->base();
+
+    // Calculate local transform
+    glm::mat4 localTransform = createTransformMatrix(
+        base.position,
+        base.orientation,
+        base.scale
+    );
+    glm::mat4 worldTransform = parentTransform * localTransform;
+
+    // Process based on node type
+    switch (node->type) {
+        case NodeType::TriMesh: {
+            const auto& triMesh = std::get<TriMeshNode>(node->data);
+            renderMesh(triMesh.mesh, worldTransform);
+            break;
+        }
+        case NodeType::SkinMesh: {
+            const auto& skinMesh = std::get<SkinMeshNode>(node->data);
+            renderMesh(skinMesh.mesh, worldTransform);
+            break;
+        }
+        case NodeType::AnimMesh: {
+            const auto& animMesh = std::get<AnimMeshNode>(node->data);
+            renderMesh(animMesh.mesh, worldTransform);
+            break;
+        }
+        case NodeType::DanglyMesh: {
+            const auto& danglyMesh = std::get<DanglyMeshNode>(node->data);
+            renderMesh(danglyMesh.mesh, worldTransform);
+            break;
+        }
+        case NodeType::Emitter:
+            renderEmitter(std::get<EmitterNode>(node->data), worldTransform);
+            break;
+        case NodeType::Light:
+            addLight(std::get<LightNode>(node->data), worldTransform);
+            break;
+        default:
+            break;
+    }
+
+    // Process children
+    for (const auto& child : base.children) {
+        traverseNodes(child.get(), worldTransform);
+    }
+}
+@endcode
+
+@subsection accessing_mesh_data Accessing Mesh Data
+
+Since node data is stored in a `std::variant`, use `std::get` or `std::visit` to access
+type-specific fields. A helper to extract `MeshData` from any mesh node type:
+
+@code{.cpp}
+const MeshData* getMeshData(const Node* node) {
+    switch (node->type) {
+        case NodeType::TriMesh:
+            return &std::get<TriMeshNode>(node->data).mesh;
+        case NodeType::SkinMesh:
+            return &std::get<SkinMeshNode>(node->data).mesh;
+        case NodeType::AnimMesh:
+            return &std::get<AnimMeshNode>(node->data).mesh;
+        case NodeType::DanglyMesh:
+            return &std::get<DanglyMeshNode>(node->data).mesh;
+        case NodeType::AABBMesh:
+            return &std::get<AABBMeshNode>(node->data).mesh;
+        default:
+            return nullptr;
+    }
+}
+@endcode
+
+You can also check whether a node carries mesh data by testing its flags:
+
+@code{.cpp}
+bool isMeshNode(const Node* node) {
+    return static_cast<uint32_t>(node->type)
+         & static_cast<uint32_t>(NodeFlags::HasMesh);
+}
+@endcode
+
+@subsection node_types Node Types
+
+| Type | Description | Data Type |
+|------|-------------|-----------|
+| `Dummy` | Transform-only node | `DummyNode` |
+| `TriMesh` | Static mesh | `TriMeshNode` (has `mesh` field) |
+| `SkinMesh` | Skeletal mesh | `SkinMeshNode` (has `mesh`, bones, weights) |
+| `AnimMesh` | Vertex-animated mesh | `AnimMeshNode` (has `mesh`, sample sets) |
+| `DanglyMesh` | Physics-enabled mesh | `DanglyMeshNode` (has `mesh`, constraints) |
+| `AABBMesh` | Collision mesh | `AABBMeshNode` (has `mesh`, AABB tree) |
+| `Light` | Light source | `LightNode` |
+| `Emitter` | Particle emitter | `EmitterNode` |
+| `Reference` | External model reference | `ReferenceNode` |
+| `Camera` | Camera node | `CameraNode` |
+
+@section mesh_rendering Mesh Rendering
+
+@subsection vertex_layout Vertex Layout
+
+`MeshData` contains the following vertex attributes:
+
+@code{.cpp}
+struct MeshData {
+    std::vector<glm::vec3> vertices;                  // Position (required)
+    std::vector<glm::vec3> normals;                   // Normal (may be empty)
+    std::array<std::vector<glm::vec2>, 4> uvChannels; // UV channels 0-3 (optional)
+    std::vector<uint32_t> vertexColors;               // Packed RGBA vertex colors (optional)
+    std::vector<Face> faces;                          // Triangle faces with adjacency
+    std::vector<uint16_t> indices;                    // Flat triangle indices (3 per face)
+    MeshMaterial material;                            // Material properties
+    // ... bounding volume fields omitted for brevity
+};
+@endcode
+
+@subsection gpu_buffers Creating GPU Buffers
+
+@code{.cpp}
+// Interleaved vertex buffer layout (recommended)
+struct Vertex {
+    glm::vec3 position;
+    glm::vec3 normal;
+    glm::vec2 uv0;
+    uint32_t color;  // Packed RGBA
+};
+
+std::vector<Vertex> buildVertexBuffer(const MeshData& mesh) {
+    std::vector<Vertex> vertices;
+    vertices.reserve(mesh.vertices.size());
+
+    for (size_t i = 0; i < mesh.vertices.size(); i++) {
+        Vertex v;
+        v.position = mesh.vertices[i];
+        v.normal = i < mesh.normals.size()
+            ? mesh.normals[i]
+            : glm::vec3(0.0f, 1.0f, 0.0f);
+        v.uv0 = i < mesh.uvChannels[0].size()
+            ? mesh.uvChannels[0][i]
+            : glm::vec2(0.0f);
+        v.color = i < mesh.vertexColors.size()
+            ? mesh.vertexColors[i]
+            : 0xFFFFFFFF;
+        vertices.push_back(v);
+    }
+    return vertices;
+}
+
+// Index buffer from flat indices (simplest approach)
+const std::vector<uint16_t>& indices = mesh.indices;
+// Upload indices directly to GPU index buffer
+
+// Alternatively, build from Face array
+std::vector<uint16_t> buildIndexBuffer(const MeshData& mesh) {
+    std::vector<uint16_t> indices;
+    indices.reserve(mesh.faces.size() * 3);
+
+    for (const auto& face : mesh.faces) {
+        indices.push_back(face.vertexIndices[0]);
+        indices.push_back(face.vertexIndices[1]);
+        indices.push_back(face.vertexIndices[2]);
+    }
+    return indices;
+}
+@endcode
+
+@subsection material_props Material Properties
+
+The `MeshMaterial` struct contains rendering properties for a mesh:
+
+@code{.cpp}
+struct MeshMaterial {
+    glm::vec3 diffuse{0.8f, 0.8f, 0.8f};   // Diffuse color (RGB, 0-1)
+    glm::vec3 ambient{0.2f, 0.2f, 0.2f};   // Ambient color (RGB, 0-1)
+    glm::vec3 specular{0.0f, 0.0f, 0.0f};  // Specular color (RGB, 0-1)
+    float shininess{0.0f};                  // Specular exponent
+    std::array<std::string, 3> textures;    // Texture names (up to 3 slots)
+    std::string materialName;               // MTR material file name (optional)
+    bool shadow{true};                      // Whether mesh casts shadows
+    bool render{true};                      // Whether mesh is rendered
+    bool beaming{false};                    // Beaming effect flag
+    bool rotatetexture{false};              // Rotate texture flag
+    uint32_t transparencyHint{0};           // Transparency sorting hint
+    uint32_t tileFade{0};                   // Tile fade group
+};
+@endcode
+
+The first texture slot (`textures[0]`) is the diffuse/base texture. This is the name
+used as input for material resolution (see @ref mtr_material).
+
+@section texture_loading Texture Loading
+
+@subsection loading_textures Loading Textures
+
+@code{.cpp}
+TextureLoader texLoader;
+
+// From file
+auto texResult = texLoader.findAndLoad("texture_name", resourcePath);
+
+// From raw data
+TextureDataMap rawTextures;
+rawTextures["texture_name.tga"] = { textureData.data(), textureData.size() };
+auto texResult = texLoader.findAndLoadFromMemory("texture_name", rawTextures);
+
+if (texResult) {
+    TextureData& tex = *texResult;
+    // tex.pixels contains RGBA8 data
+    // tex.width, tex.height for dimensions
+    // tex.hasAlpha indicates transparency
+
+    // Upload to GPU
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                 tex.width, tex.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, tex.pixels.data());
+}
+@endcode
+
+@subsection plt_textures PLT (Palette) Textures
+
+PLT textures are palette-based textures used for character customization (skin, hair, armor colors):
+
+@code{.cpp}
+// Load PLT without auto-conversion
+auto pltResult = TextureLoader::loadPltFromFile("armor.plt");
+if (pltResult) {
+    PltTextureData& plt = *pltResult;
+
+    // Set palette selections (0-255 for each of 10 layers)
+    std::array<uint8_t, 10> palette = {
+        128,  // Skin
+        64,   // Hair
+        200,  // Metal1
+        180,  // Metal2
+        100,  // Cloth1
+        120,  // Cloth2
+        80,   // Leather1
+        60,   // Leather2
+        0,    // Tattoo1
+        0     // Tattoo2
+    };
+
+    // Convert to RGBA
+    TextureData tex = TextureLoader::convertPltToRGBA(plt, palette);
+}
+@endcode
+
+@section skeletal_animation Skeletal Animation
+
+@subsection playing_animations Playing Animations
+
+@code{.cpp}
+AnimationPlayer player;
+player.setModel(&model);
+
+// List available animations
+for (const auto& name : player.getAnimationNames()) {
+    std::cout << "Animation: " << name << "\n";
+}
+
+// Play an animation
+player.play("run");
+player.setLooping(true);
+
+// In your render loop
+player.update(deltaTime);
+
+// Get bone matrices for skinned meshes
+const auto& boneMatrices = player.getBoneMatrices();
+@endcode
+
+@subsection gpu_skinning GPU Skinning
+
+For skinned meshes, use the bone matrices with inverse bind pose:
+
+@code{.glsl}
+// Vertex shader skinning
+uniform mat4 boneMatrices[MAX_BONES];
+uniform mat4 inverseBindPose[MAX_BONES];
+
+in vec4 boneIndices;  // Up to 4 bones per vertex
+in vec4 boneWeights;  // Weights (sum to 1.0)
+
+void main() {
+    mat4 skinMatrix = mat4(0.0);
+    for (int i = 0; i < 4; i++) {
+        int boneIdx = int(boneIndices[i]);
+        float weight = boneWeights[i];
+        skinMatrix += weight * boneMatrices[boneIdx] * inverseBindPose[boneIdx];
+    }
+    vec4 skinnedPosition = skinMatrix * vec4(position, 1.0);
+    // ...
+}
+@endcode
+
+Getting skin weights from the model:
+
+@code{.cpp}
+if (node->type == NodeType::SkinMesh) {
+    const auto& skinNode = std::get<SkinMeshNode>(node->data);
+
+    // ASCII-loaded models use named bone weights per vertex
+    for (size_t v = 0; v < skinNode.weights.size(); v++) {
+        const SkinWeight& sw = skinNode.weights[v];
+        for (int i = 0; i < sw.count; i++) {
+            // sw.boneNames[i] is the name of the influencing bone
+            // sw.weights[i] is the weight for this bone (0.0 - 1.0)
+        }
+    }
+
+    // Binary-loaded models use packed arrays (4 influences per vertex)
+    // skinNode.skinWeights     flat array of floats, 4 per vertex
+    // skinNode.skinBoneRefs    flat array of int16, 4 per vertex (bone indices)
+    // skinNode.boneNodeNumbers maps bone indices to node numbers
+    // skinNode.qBoneRefInv / skinNode.tBoneRefInv contain inverse bind pose data
+}
+@endcode
+
+@subsection inverse_bind_pose Inverse Bind Pose
+
+Calculate inverse bind pose from the model's rest pose:
+
+@code{.cpp}
+std::unordered_map<std::string, glm::mat4> inverseBindPose;
+
+void calculateInverseBindPose(const Node* node, const glm::mat4& parentTransform) {
+    if (!node) return;
+
+    const auto& base = node->base();
+    glm::mat4 local = createTransformMatrix(base.position, base.orientation, base.scale);
+    glm::mat4 world = parentTransform * local;
+
+    inverseBindPose[base.name] = glm::inverse(world);
+
+    for (const auto& child : base.children) {
+        calculateInverseBindPose(child.get(), world);
+    }
+}
+
+// Call once when model is loaded
+calculateInverseBindPose(model.rootNode.get(), glm::mat4(1.0f));
+@endcode
+
+@section vertex_animation Vertex Animation (AnimMesh)
+
+AnimMesh nodes contain multiple sets of vertex positions, texture coordinates, and
+optionally normals for morphing animation. The sets are sampled at a fixed rate
+defined by `samplePeriod`.
+
+@code{.cpp}
+if (node->type == NodeType::AnimMesh) {
+    const auto& animNode = std::get<AnimMeshNode>(node->data);
+
+    // animNode.vertexSetCount  number of vertex animation frames
+    // animNode.textureSetCount number of UV animation frames
+    // animNode.samplePeriod    seconds between each frame
+    // animNode.animVertices    all vertex frames packed sequentially
+    // animNode.animTexCoords   all UV frames packed sequentially
+    // animNode.animNormals     all normal frames packed sequentially (if present)
+
+    size_t vertsPerFrame = animNode.mesh.vertices.size();
+    size_t numSets = animNode.vertexSetCount;
+    if (numSets == 0 || vertsPerFrame == 0) return;
+
+    float animTime = currentTime / animNode.samplePeriod;
+    size_t frame0 = static_cast<size_t>(animTime) % numSets;
+    size_t frame1 = (frame0 + 1) % numSets;
+    float t = std::fmod(animTime, 1.0f);
+
+    // Blend vertices between two adjacent frames
+    for (size_t i = 0; i < vertsPerFrame; i++) {
+        glm::vec3 v0 = animNode.animVertices[frame0 * vertsPerFrame + i];
+        glm::vec3 v1 = animNode.animVertices[frame1 * vertsPerFrame + i];
+        glm::vec3 blended = glm::mix(v0, v1, t);
+        // Update vertex buffer...
+    }
+}
+@endcode
+
+@section dangly_mesh_physics Dangly Mesh Physics
+
+DanglyMesh nodes have vertices that can be displaced for cloth/hair simulation:
+
+@code{.cpp}
+if (node->type == NodeType::DanglyMesh) {
+    const auto& danglyNode = std::get<DanglyMeshNode>(node->data);
+
+    // danglyNode.constraints  per-vertex constraint (0.0 = fixed, 1.0 = free)
+    // danglyNode.displacement maximum displacement distance
+    // danglyNode.period       oscillation period
+    // danglyNode.tightness    spring tightness
+
+    // Simple sine-wave displacement example
+    for (size_t i = 0; i < danglyNode.constraints.size(); i++) {
+        float constraint = danglyNode.constraints[i];
+        if (constraint > 0.0f) {
+            glm::vec3& vertex = danglyNode.mesh.vertices[i];
+            float offset = std::sin(time * danglyNode.period)
+                         * danglyNode.displacement * constraint;
+            vertex.y += offset;  // Or apply in appropriate direction
+        }
+    }
+}
+@endcode
+
+@section particle_emitters Particle Emitters
+
+@subsection emitter_properties Emitter Properties
+
+@code{.cpp}
+if (node->type == NodeType::Emitter) {
+    const auto& emitter = std::get<EmitterNode>(node->data);
+
+    // Emitter type strings determine behavior
+    // emitter.update: "fountain", "single", "explosion", "lightning"
+    // emitter.render: "normal", "linked", "billboard_to_local_z",
+    //                 "billboard_to_world_z", "aligned_to_world_z",
+    //                 "aligned_to_particle_dir", "motion_blur"
+    // emitter.blend:  "normal", "punch-through", "lighten"
+    // emitter.texture: particle sprite texture name
+
+    // Key properties for particle simulation:
+    // emitter.birthRate    particles per second
+    // emitter.lifeExp      particle lifetime in seconds
+    // emitter.velocity     initial velocity
+    // emitter.spread       spawn cone angle (degrees, 0-360)
+    // emitter.xSize/ySize  emitter spawn area dimensions
+    // emitter.grav         gravity strength
+
+    // Per-particle properties (start -> mid -> end over lifetime):
+    // emitter.colorStart/colorMid/colorEnd   RGB color
+    // emitter.alphaStart/alphaMid/alphaEnd   opacity
+    // emitter.sizeStart/sizeMid/sizeEnd      particle scale
+    // emitter.percentStart/percentMid/percentEnd   lifetime % for mid values
+}
+@endcode
+
+@subsection animated_emitters Animated Emitter Properties
+
+During animation playback, emitter properties may be animated:
+
+@code{.cpp}
+const auto& emitterProps = player.getAnimatedEmitterProperties();
+
+// Look up animated properties by emitter node name
+auto it = emitterProps.find(emitterNodeName);
+if (it != emitterProps.end()) {
+    const AnimatedEmitterProperties& props = it->second;
+    // Use props.birthRate, props.colorStart, etc.
+} else {
+    // Use static properties from EmitterNode
+}
+@endcode
+
+@section lights Lights
+
+@code{.cpp}
+if (node->type == NodeType::Light) {
+    const auto& light = std::get<LightNode>(node->data);
+
+    // light.color       RGB color (0-1)
+    // light.radius      light range
+    // light.multiplier  intensity multiplier
+    // light.ambientOnly if true, only contributes to ambient
+    // light.shadow      casts shadows
+    // light.fadingLight fades with distance
+    // light.dynamicType dynamic light type (0-2)
+
+    // Lens flares (optional)
+    if (light.generateFlare && !light.flare.textureNames.empty()) {
+        // light.flareRadius           overall flare radius
+        // light.flare.sizes[]         size per flare element
+        // light.flare.positions[]     position along view ray (0=light, 1=camera)
+        // light.flare.colorShifts[]   color tint per element
+        // light.flare.textureNames[]  texture name per element
+    }
+}
+@endcode
+
+@section collision Collision Detection (AABBMesh)
+
+AABBMesh nodes contain hierarchical bounding boxes for collision:
+
+@code{.cpp}
+if (node->type == NodeType::AABBMesh) {
+    const auto& aabbNode = std::get<AABBMeshNode>(node->data);
+
+    // aabbNode.aabbTree is the root of the AABB hierarchy (std::unique_ptr<AABBEntry>)
+    // Each AABBEntry has:
+    //   boundMin, boundMax   bounding box corners (glm::vec3)
+    //   leafFace             face index if leaf (0xFFFFFFFF if branch node)
+    //   left, right          child nodes (std::unique_ptr<AABBEntry>)
+
+    bool raycast(const AABBEntry* entry, const Ray& ray, float& t) {
+        if (!rayIntersectsAABB(ray, entry->boundMin, entry->boundMax)) {
+            return false;
+        }
+
+        if (entry->leafFace != 0xFFFFFFFF) {
+            // Leaf node: test against actual triangle
+            return rayIntersectsTriangle(ray,
+                aabbNode.mesh.faces[entry->leafFace], t);
+        }
+
+        // Branch node: test children
+        float tLeft = FLT_MAX, tRight = FLT_MAX;
+        bool hitLeft = entry->left && raycast(entry->left.get(), ray, tLeft);
+        bool hitRight = entry->right && raycast(entry->right.get(), ray, tRight);
+
+        t = std::min(tLeft, tRight);
+        return hitLeft || hitRight;
+    }
+}
+@endcode
+
+@section reference_nodes Reference Nodes
+
+Reference nodes point to external models that should be loaded and rendered:
+
+@code{.cpp}
+if (node->type == NodeType::Reference) {
+    const auto& refNode = std::get<ReferenceNode>(node->data);
+
+    // refNode.refModel     name of model to load
+    // refNode.reattachable if true, can be swapped at runtime
+
+    if (!refNode.refModel.empty()) {
+        // Load the referenced model
+        auto refResult = loader.loadFromFile(
+            resourcePath / (refNode.refModel + ".mdl"));
+        if (refResult) {
+            // Render at node's transform
+            renderModel(*refResult, worldTransform);
+        }
+    }
+}
+@endcode
+
+@section material_dependency Material and Texture Dependency Loading
+
+Similar to model loading, the library supports lazy loading of materials and textures with dependency resolution. This is useful when loading from archives where you don't know all required resources upfront.
+
+@subsection checking_deps Checking Material Dependencies
+
+@code{.cpp}
+MaterialDataMap mtrFiles;      // MTR files from archive
+TextureDataMap rawTextures;    // Texture files from archive
+
+// Start with what you have
+mtrFiles["armor.mtr"] = loadFromArchive("armor.mtr");
+rawTextures["armor.dds"] = loadFromArchive("armor.dds");
+
+// Check what's missing for a material
+auto result = MaterialLoader::getMissingDependencies(
+    "armor",           // materialName (or empty)
+    "armor",           // diffuseTexture (from mesh textures[0])
+    mtrFiles,
+    rawTextures
+);
+
+// Load missing MTR files
+for (const auto& missing : result.missingMtrFiles) {
+    std::cout << "Need MTR file: " << missing << "\n";
+    mtrFiles[missing] = loadFromArchive(missing);
+}
+
+// Load missing textures
+for (const auto& missing : result.missingTextures) {
+    std::cout << "Need texture: " << missing << "\n";
+    // Try different extensions
+    if (auto data = tryLoadFromArchive(missing + ".dds")) {
+        rawTextures[missing + ".dds"] = *data;
+    } else if (auto data = tryLoadFromArchive(missing + ".tga")) {
+        rawTextures[missing + ".tga"] = *data;
+    }
+}
+@endcode
+
+@subsection resolving_with_deps Resolving Materials with Dependency Tracking
+
+@code{.cpp}
+// Resolve material; will report what's missing
+auto result = MaterialLoader::resolveMaterialWithDeps(
+    materialName,
+    diffuseTexture,
+    mtrFiles,
+    rawTextures
+);
+
+if (result.success()) {
+    // All dependencies present, material fully resolved
+    ResolvedMaterial& mat = *result.material;
+    // Use mat.textureNames[], mat.hasNormalMap, etc.
+} else if (result.needsMoreData()) {
+    // Load missing resources
+    for (const auto& mtr : result.missingMtrFiles) {
+        mtrFiles[mtr] = loadFromArchive(mtr);
+    }
+    for (const auto& tex : result.missingTextures) {
+        loadTextureFromArchive(tex, rawTextures);
+    }
+    // Retry...
+} else if (result.failed()) {
+    std::cerr << "Error: " << result.error->message << "\n";
+}
+@endcode
+
+@subsection complete_workflow Complete Lazy Loading Workflow
+
+@code{.cpp}
+// Helper to load texture with extension fallback
+void loadTextureFromArchive(const std::string& baseName, TextureDataMap& textures) {
+    static const std::array<std::string, 3> exts = {".dds", ".tga", ".plt"};
+    for (const auto& ext : exts) {
+        std::string filename = baseName + ext;
+        if (auto data = archive.tryLoad(filename)) {
+            textures[filename] = { data->data(), data->size() };
+            return;
+        }
+    }
+}
+
+void loadMeshMaterials(const MeshData& mesh) {
+    TextureLoader texLoader;
+    MaterialDataMap mtrFiles;
+    TextureDataMap rawTextures;
+
+    // Iterative loading until all dependencies resolved
+    MaterialLoadResult result;
+    do {
+        result = MaterialLoader::resolveMaterialWithDeps(
+            mesh.material.materialName,
+            mesh.material.textures[0],  // diffuse texture name
+            mtrFiles,
+            rawTextures
+        );
+
+        // Load any missing MTR files
+        for (const auto& mtr : result.missingMtrFiles) {
+            if (auto data = archive.tryLoad(mtr)) {
+                mtrFiles[mtr] = { data->data(), data->size() };
+            }
+        }
+
+        // Load any missing textures
+        for (const auto& tex : result.missingTextures) {
+            loadTextureFromArchive(tex, rawTextures);
+        }
+
+    } while (result.needsMoreData() && !result.allMissing().empty());
+
+    if (result.material) {
+        // Now load the actual texture data for rendering
+        for (size_t i = 0; i < 11; ++i) {
+            if (result.material->hasTexture[i]) {
+                auto texResult = texLoader.findAndLoadFromMemory(
+                    result.material->textureNames[i],
+                    rawTextures
+                );
+                if (texResult) {
+                    uploadToGPU(i, *texResult);
+                }
+            }
+        }
+    }
+}
+@endcode
+
+@subsection texture_existence Texture Existence Checking
+
+For lightweight dependency checking without loading textures:
+
+@code{.cpp}
+TextureDataMap rawTextures;
+
+// Check if a texture exists (any supported format)
+bool exists = TextureLoader::existsInMap("armor", rawTextures);
+
+// Get the full name with extension
+std::string fullName = TextureLoader::findNameInMap("armor", rawTextures);
+// Returns "armor.dds", "armor.tga", "armor.plt", or "" if not found
+@endcode
+
+@subsection load_result_api MaterialLoadResult API
+
+@code{.cpp}
+struct MaterialLoadResult {
+    std::optional<ResolvedMaterial> material;  // Partial or full resolution
+    std::vector<std::string> missingMtrFiles;  // MTR files needed (with .mtr extension)
+    std::vector<std::string> missingTextures;  // Textures needed (base name, no extension)
+    std::optional<Error> error;                // Parse error if any
+
+    bool success() const;       // Material fully resolved
+    bool needsMoreData() const; // Missing dependencies
+    bool failed() const;        // Parse/format error
+
+    // Get all missing resources (MTR + textures)
+    std::vector<std::string> allMissing() const;
+};
+@endcode
+
+@section mtr_material Material System (MTR Files / PBR Support)
+
+NWN:EE supports PBR materials through MTR (Material) files. The library provides full MTR parsing and material resolution.
+
+@subsection material_resolution_order Material Resolution Order
+
+When rendering a mesh, materials are resolved in this order:
+
+1. If mesh has `materialName` property, look for `materialName.mtr`
+2. Otherwise, look for `textures[0].mtr` (where `textures[0]` is the mesh's diffuse texture)
+3. If no MTR found, look for `textures[0].dds`
+4. If no DDS found, look for `textures[0].tga`
+
+@subsection basic_resolution Basic Material Resolution
+
+@code{.cpp}
+#include <borealis/nwn/mdl/MaterialLoader.hpp>
+
+// Resolve material for a mesh (filesystem-based)
+auto result = MaterialLoader::resolveMaterial(
+    mesh.material.materialName,  // May be empty
+    mesh.material.textures[0],   // Base texture name
+    resourcePath
+);
+
+if (result) {
+    ResolvedMaterial& mat = *result;
+
+    // Check what textures are available
+    if (mat.hasTexture[0]) {
+        loadTexture(TextureSlot::Diffuse, mat.textureNames[0]);
+    }
+    if (mat.hasNormalMap) {
+        loadTexture(TextureSlot::Normal, mat.textureNames[1]);
+    }
+    if (mat.hasSpecularMap) {
+        loadTexture(TextureSlot::Specular, mat.textureNames[2]);
+    }
+    if (mat.hasRoughnessMap) {
+        loadTexture(TextureSlot::Roughness, mat.textureNames[3]);
+    }
+    // etc.
+}
+@endcode
+
+@subsection memory_resolution Memory-Based Material Resolution
+
+@code{.cpp}
+MaterialDataMap mtrFiles;  // MTR file data from archive
+
+// Load MTR files from your archive
+mtrFiles["armor.mtr"] = { mtrData.data(), mtrData.size() };
+
+// Resource existence callback for texture fallback
+auto resourceExists = [&archive](const std::string& name) {
+    return archive.hasFile(name);
+};
+
+auto result = MaterialLoader::resolveMaterialFromMemory(
+    materialName,
+    diffuseTexture,
+    mtrFiles,
+    resourceExists
+);
+@endcode
+
+@subsection pbr_slots PBR Texture Slots
+
+| Slot | Enum | Purpose | Typical Format |
+|------|------|---------|----------------|
+| 0 | `TextureSlot::Diffuse` | Base color / albedo | RGBA |
+| 1 | `TextureSlot::Normal` | Normal map (tangent space) | RGB (RG for compressed) |
+| 2 | `TextureSlot::Specular` | Specular intensity/color | RGB or grayscale |
+| 3 | `TextureSlot::Roughness` | Roughness/glossiness | Grayscale |
+| 4 | `TextureSlot::Height` | Height/displacement map | Grayscale |
+| 5 | `TextureSlot::Illumination` | Self-illumination/emissive | RGB |
+| 6-10 | `TextureSlot::Custom6-10` | Custom shader use | Any |
+
+@subsection pbr_integration Integrating with a PBR Renderer
+
+@code{.cpp}
+struct PBRMaterial {
+    GLuint albedoMap{0};
+    GLuint normalMap{0};
+    GLuint metallicRoughnessMap{0};  // Often packed: R=metallic, G=roughness
+    GLuint emissiveMap{0};
+    GLuint aoMap{0};  // Ambient occlusion
+
+    // Fallback values when textures missing
+    glm::vec3 albedoColor{1.0f};
+    float metallic{0.0f};
+    float roughness{0.5f};
+    glm::vec3 emissive{0.0f};
+};
+
+void setupPBRMaterial(const ResolvedMaterial& mat, PBRMaterial& pbr) {
+    TextureLoader texLoader;
+
+    // Albedo / Diffuse
+    if (mat.hasTexture[0]) {
+        auto tex = texLoader.loadFromFile(resourcePath / mat.textureNames[0]);
+        if (tex) pbr.albedoMap = uploadTexture(*tex);
+    }
+
+    // Normal map
+    if (mat.hasNormalMap) {
+        auto tex = texLoader.loadFromFile(resourcePath / mat.textureNames[1]);
+        if (tex) pbr.normalMap = uploadTexture(*tex);
+    }
+
+    // NWN separates specular and roughness, but many PBR renderers combine them.
+    // You may need to pack these into a single texture.
+
+    // Specular can be used as metallic or specular intensity
+    if (mat.hasSpecularMap) {
+        auto tex = texLoader.loadFromFile(resourcePath / mat.textureNames[2]);
+        // Process based on your renderer's needs
+    }
+
+    // Roughness
+    if (mat.hasRoughnessMap) {
+        auto tex = texLoader.loadFromFile(resourcePath / mat.textureNames[3]);
+        // May need to invert if your renderer uses glossiness
+    }
+
+    // Emissive / Self-illumination
+    if (mat.hasIlluminationMap) {
+        auto tex = texLoader.loadFromFile(resourcePath / mat.textureNames[5]);
+        if (tex) pbr.emissiveMap = uploadTexture(*tex);
+    }
+}
+@endcode
+
+@subsection shader_params Shader Parameters
+
+MTR files can define custom shader parameters passed as uniforms:
+
+@code{.cpp}
+for (const auto& param : mat.parameters) {
+    if (std::holds_alternative<float>(param.value)) {
+        shader.setUniform(param.name, std::get<float>(param.value));
+    } else if (std::holds_alternative<int>(param.value)) {
+        shader.setUniform(param.name, std::get<int>(param.value));
+    } else if (std::holds_alternative<glm::vec4>(param.value)) {
+        shader.setUniform(param.name, std::get<glm::vec4>(param.value));
+    }
+}
+@endcode
+
+@subsection render_hints Render Hints
+
+@code{.cpp}
+// Enable tangent generation for normal mapping
+if (mat.renderHint == RenderHint::NormalAndSpecMapped ||
+    mat.renderHint == RenderHint::NormalTangents) {
+    generateTangents(mesh);
+}
+
+// Handle transparency
+if (mat.transparency) {
+    // Render in transparent pass, after opaque geometry
+    transparentQueue.push_back(renderable);
+} else {
+    opaqueQueue.push_back(renderable);
+}
+
+// Handle two-sided rendering
+if (mat.twoSided) {
+    glDisable(GL_CULL_FACE);
+} else {
+    glEnable(GL_CULL_FACE);
+}
+@endcode
+
+@subsection complete_material_setup Example: Complete Mesh Material Setup
+
+@code{.cpp}
+void setupMeshMaterials(const Model& model, const std::filesystem::path& resourcePath) {
+    TextureLoader texLoader;
+
+    // Traverse all nodes and set up materials for mesh nodes
+    std::function<void(const Node*)> traverse = [&](const Node* node) {
+        if (!node) return;
+
+        // Check if this is a mesh node
+        if (static_cast<uint32_t>(node->type)
+            & static_cast<uint32_t>(NodeFlags::HasMesh)) {
+
+            // Extract mesh data from the variant
+            const MeshData* meshPtr = nullptr;
+            std::visit([&](const auto& n) {
+                if constexpr (requires { n.mesh; }) {
+                    meshPtr = &n.mesh;
+                }
+            }, node->data);
+
+            if (meshPtr) {
+                const MeshData& mesh = *meshPtr;
+
+                // Resolve material
+                auto matResult = MaterialLoader::resolveMaterial(
+                    mesh.material.materialName,
+                    mesh.material.textures[0],
+                    resourcePath
+                );
+
+                if (!matResult) {
+                    // Use default material
+                } else {
+                    ResolvedMaterial& mat = *matResult;
+
+                    // Load all available textures
+                    GPUMaterial gpuMat;
+                    for (size_t i = 0; i < 11; ++i) {
+                        if (mat.hasTexture[i]) {
+                            auto texPath = resourcePath / mat.textureNames[i];
+                            auto texResult = texLoader.loadFromFile(texPath);
+                            if (texResult) {
+                                gpuMat.textures[i] = uploadToGPU(*texResult);
+                            }
+                        }
+                    }
+
+                    // Store material settings
+                    gpuMat.twoSided = mat.twoSided;
+                    gpuMat.transparent = mat.transparency;
+                    gpuMat.isPBR = mat.isPBR();
+                    gpuMat.parameters = mat.parameters;
+
+                    cacheMaterial(node->base().name, gpuMat);
+                }
+            }
+        }
+
+        for (const auto& child : node->base().children) {
+            traverse(child.get());
+        }
+    };
+
+    traverse(model.rootNode.get());
+}
+@endcode
+
+@subsection plt_with_mtr PLT Textures with MTR
+
+When using PLT (palette) textures, the MTR file should **omit** `texture0` entirely:
+
+@code
+# armor.mtr for PLT-based armor
+# texture0 is intentionally omitted for PLT
+texture1 armor_n        # Normal map
+texture2 armor_s        # Specular
+renderhint NormalAndSpecMapped
+@endcode
+
+The library handles this automatically. If `texture0` is not specified in the MTR, the resolved material will use the original diffuse texture from the mesh.
+
+@section memory_api Memory Loading API
+
+For loading models from archives or network without filesystem access:
+
+@code{.cpp}
+// RawModelData is a non-owning view into raw bytes
+struct RawModelData {
+    const std::byte* data;
+    std::size_t size;
+};
+
+// Map lowercase model name -> raw data
+using ModelDataMap = std::unordered_map<std::string, RawModelData>;
+
+// Example: Loading from a custom archive
+class ModelArchive {
+    std::vector<std::byte> archiveData;
+    std::unordered_map<std::string, std::pair<size_t, size_t>> entries; // name -> (offset, size)
+
+public:
+    ModelDataMap getModelData() {
+        ModelDataMap map;
+        for (const auto& [name, loc] : entries) {
+            map[name] = {
+                archiveData.data() + loc.first,
+                loc.second
+            };
+        }
+        return map;
+    }
+};
+
+// Usage
+MdlLoader loader;
+ModelArchive archive;
+archive.load("models.pak");
+
+auto models = archive.getModelData();
+auto result = loader.loadFromMemory("mymodel", models);
+@endcode
+
+@section error_handling Error Handling
+
+All loader functions return `Result<T>` which is `std::expected<T, Error>`:
+
+@code{.cpp}
+auto result = loader.loadFromFile(path);
+if (!result) {
+    // result.error() returns Error with .message and .code fields
+    std::cerr << "Load failed: " << result.error().message << "\n";
+    return;
+}
+
+// Access the value
+Model& model = *result;
+// or
+Model model = std::move(*result);
+@endcode
+
+@section thread_safety Thread Safety
+
+- `MdlLoader`, `TextureLoader`, and `MaterialLoader` instances are NOT thread-safe
+- Create separate loader instances per thread
+- Static methods on `MaterialLoader` and `TextureLoader` are safe to call from any thread
+- `Model` and `TextureData` objects can be safely passed between threads after loading
+- `AnimationPlayer` is NOT thread-safe; update and rendering access should be synchronized
+
+@see borealis::nwn::mdl::MdlLoader
+@see borealis::nwn::mdl::TextureLoader
+@see borealis::nwn::mdl::MaterialLoader
+@see borealis::nwn::mdl::AnimationPlayer
+
+*/

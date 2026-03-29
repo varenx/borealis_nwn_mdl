@@ -1,0 +1,184 @@
+/**
+@mainpage Borealis NWN MDL Library
+
+@tableofcontents
+
+@section intro Introduction
+
+The Borealis NWN MDL library is a C++23 library for loading, processing, and writing
+Neverwinter Nights (NWN) model files. It supports both binary and ASCII MDL formats,
+texture loading (TGA, DDS, PLT), material (MTR) file parsing, animation playback
+with keyframe interpolation, and round-trip model decompilation.
+
+The library is designed for integration into game engines, model viewers, and content
+creation tools. It uses `std::expected` for error handling, `std::variant` for
+type-safe node polymorphism, and GLM for math types.
+
+@section features Features
+
+- **Dual format support.** Load both binary (compiled) and ASCII (text) MDL files.
+- **Supermodel resolution.** Automatically load and merge parent models for animation
+  inheritance.
+- **Lazy dependency loading.** Iteratively discover and load missing dependencies when
+  working with archives or memory buffers.
+- **Texture loading.** TGA (uncompressed and RLE), DDS (standard and Bioware variants,
+  DXT1/DXT3/DXT5), and PLT (palette-based character customization).
+- **Material system.** Parse MTR files, resolve PBR texture slots, and handle texture
+  fallback logic.
+- **Animation playback.** Skeletal animation with bone matrices, vertex animation
+  (AnimMesh), and emitter property animation.
+- **Model decompilation.** Write loaded models back to ASCII MDL format for round-trip
+  editing workflows.
+- **Complete node hierarchy.** Dummy, Light, Emitter, Camera, Reference, TriMesh,
+  SkinMesh, AnimMesh, DanglyMesh, and AABBMesh node types.
+
+@section architecture Architecture
+
+The library is organized into four layers:
+
+@subsection layer_types Layer 1: Core Data Structures
+
+Header files that define the data model. These are pure data types with no I/O logic.
+
+| Header | Contents |
+|--------|----------|
+| Types.hpp | Enumerations, math utilities, `Result<T>` alias, `RawModelData` |
+| Controller.hpp | Keyframe and animation controller structures |
+| Mesh.hpp | `MeshData`, `Face`, `MeshMaterial`, `SkinWeight`, `AABBEntry`, `LightFlare` |
+| Node.hpp | `NodeBase`, all node types (`DummyNode` through `AABBMeshNode`), `Node` wrapper |
+| Animation.hpp | `Animation`, `AnimationEvent` |
+| Model.hpp | `Model` with find/traverse helpers |
+| Material.hpp | `MtrMaterial`, `ResolvedMaterial`, `MaterialLoadResult` |
+| Texture.hpp | `TextureData`, `PltTextureData`, `TextureDataMap` |
+
+@subsection layer_loading Layer 2: Loading and Parsing
+
+Classes that read files or raw data and populate the data structures above.
+
+| Header | Contents |
+|--------|----------|
+| Loader.hpp | `MdlLoader` for loading MDL files with supermodel resolution |
+| Texture.hpp | `TextureLoader` for TGA, DDS, and PLT textures |
+| MaterialLoader.hpp | `MaterialLoader` for MTR parsing and material resolution |
+
+@subsection layer_processing Layer 3: Processing
+
+| Header | Contents |
+|--------|----------|
+| AnimationPlayer.hpp | `AnimationPlayer` for animation playback and bone matrix computation |
+
+@subsection layer_output Layer 4: Output
+
+| Header | Contents |
+|--------|----------|
+| Writer.hpp | `writeAscii()` for serializing models back to ASCII MDL format |
+
+@subsection convenience_header Convenience Header
+
+Include `<borealis/nwn/mdl/Mdl.hpp>` to pull in all public headers at once.
+
+@section getting_started Getting Started
+
+@subsection build_requirements Build Requirements
+
+- C++23 compiler (GCC 13+, Clang 17+, MSVC 19.36+)
+- CMake 3.20+
+- GLM (found via `find_package(glm)`)
+
+@subsection cmake_integration CMake Integration
+
+As a subdirectory:
+
+@code{.cmake}
+add_subdirectory(libs/borealis_nwn_mdl)
+target_link_libraries(your_target PRIVATE borealis::nwn::mdl)
+@endcode
+
+@subsection basic_usage Basic Usage
+
+@code{.cpp}
+#include <borealis/nwn/mdl/Mdl.hpp>
+#include <iostream>
+
+using namespace borealis::nwn::mdl;
+
+int main() {
+    MdlLoader loader;
+
+    // Load model with automatic supermodel resolution
+    auto result = loader.loadFromFile("c_halfling.mdl");
+    if (!result) {
+        std::cerr << "Error: " << result.error().message << "\n";
+        return 1;
+    }
+
+    Model& model = *result;
+    std::cout << "Model: " << model.name << "\n";
+    std::cout << "Supermodel: " << model.superModelName << "\n";
+    std::cout << "Animations: " << model.animations.size() << "\n";
+
+    // Find a specific node
+    if (auto* node = model.findNode("head")) {
+        std::cout << "Found head node at "
+                  << node->base().position.x << ", "
+                  << node->base().position.y << ", "
+                  << node->base().position.z << "\n";
+    }
+
+    // Get all mesh nodes
+    auto meshNodes = model.getMeshNodes();
+    std::cout << "Mesh nodes: " << meshNodes.size() << "\n";
+
+    return 0;
+}
+@endcode
+
+@subsection loading_from_memory Loading from Memory
+
+When loading from archives or custom resource systems, use the memory-based API:
+
+@code{.cpp}
+MdlLoader loader;
+ModelDataMap rawModels;
+
+// Populate the map with raw MDL file data
+rawModels["mymodel"] = { data.data(), data.size() };
+
+// Load with automatic dependency discovery
+auto result = loader.loadFromMemoryWithDeps("mymodel", rawModels);
+
+while (result.needsMoreData()) {
+    for (const auto& dep : result.missingModels) {
+        rawModels[dep] = loadFromYourArchive(dep);
+    }
+    result = loader.loadFromMemoryWithDeps("mymodel", rawModels);
+}
+
+if (result.success()) {
+    Model& model = *result.model;
+    // Use the model
+}
+@endcode
+
+@section error_model Error Handling
+
+All fallible operations return `Result<T>`, which is an alias for `std::expected<T, Error>`.
+Check success with the bool operator or `has_value()`, access the value with `operator*`
+or `value()`, and retrieve errors with `error()`.
+
+@code{.cpp}
+auto result = loader.loadFromFile("model.mdl");
+if (!result) {
+    std::cerr << result.error().message << "\n";  // Human-readable message
+    std::cerr << result.error().code << "\n";      // Optional error code
+}
+@endcode
+
+@section further_reading Further Reading
+
+- @ref renderer_integration for complete renderer integration guide
+- @ref supermodel_system for supermodel resolution and animation inheritance
+- @ref model_decompiler for ASCII MDL writer usage
+- @ref binary_mdl_format for binary MDL file format specification
+
+*/

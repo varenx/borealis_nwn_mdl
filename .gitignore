@@ -1,0 +1,7 @@
+build_docs/
+build/
+cmake-build-*/
+.idea/
+.vscode/
+
+*.swp

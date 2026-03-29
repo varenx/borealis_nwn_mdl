@@ -1,0 +1,402 @@
+/**
+@page binary_mdl_format Binary MDL File Format
+
+@tableofcontents
+
+@section overview Overview
+
+Neverwinter Nights MDL (Model) files come in two formats: ASCII text and binary.
+This page documents the binary format used for compiled models. Binary MDL files
+are little-endian and use packed structures with no padding unless explicitly specified.
+
+@section file_layout File Layout
+
+A binary MDL file consists of two main sections:
+
+1. **Model Data Section** - Contains the model header, node hierarchy, and metadata
+2. **Raw Data Section** - Contains vertex positions, texture coordinates, and normals
+
+@verbatim
++---------------------------+
+|     File Header (12 B)    |
++---------------------------+
+|     Model Data Section    |
+|   (headers, nodes, etc)   |
++---------------------------+
+|     Raw Data Section      |
+|   (vertices, UVs, etc)    |
++---------------------------+
+@endverbatim
+
+@section file_header File Header
+
+The file begins with a 12-byte header that identifies the binary format and
+locates the raw data section.
+
+| Offset | Size | Field         | Description                              |
+|--------|------|---------------|------------------------------------------|
+| 0x00   | 4    | zero          | Always 0 for binary format               |
+| 0x04   | 4    | rawDataOffset | Offset to raw vertex/UV data section     |
+| 0x08   | 4    | rawDataSize   | Size of raw data section in bytes        |
+
+@note ASCII MDL files begin with non-zero bytes (typically "newmodel" or "filedependancy").
+The zero field at offset 0x00 distinguishes binary from ASCII format.
+
+@section geometry_header Geometry Header (0x70 bytes)
+
+Base header structure inherited by both Model and Animation headers.
+
+| Offset | Size | Field               | Description                           |
+|--------|------|---------------------|---------------------------------------|
+| 0x00   | 8    | geometryRoutines[2] | Function pointers (runtime only)      |
+| 0x08   | 64   | name                | Geometry name (null-terminated)       |
+| 0x48   | 4    | geometryOffset      | Offset to root node                   |
+| 0x4C   | 4    | nodeCount           | Total number of nodes                 |
+| 0x50   | 12   | rtArray1            | Runtime array 1                       |
+| 0x5C   | 12   | rtArray2            | Runtime array 2                       |
+| 0x68   | 4    | unknown2            | Unknown purpose                       |
+| 0x6C   | 1    | geometryType        | 1=geometry, 2=model, 5=animation      |
+| 0x6D   | 3    | padding             | Alignment padding                     |
+
+@section model_header Model Header (0xE8 bytes)
+
+Extends GeometryHeader with model-specific data.
+
+| Offset | Size | Field          | Description                             |
+|--------|------|----------------|-----------------------------------------|
+| 0x00   | 112  | (GeometryHeader) | Inherited geometry header             |
+| 0x70   | 2    | flags          | Model flags (see ModelFlags)            |
+| 0x72   | 1    | classification | Model classification (character, door, etc) |
+| 0x73   | 1    | fog            | Fog enabled flag                        |
+| 0x74   | 4    | refCount       | Reference count (runtime)               |
+| 0x78   | 12   | animations     | Array of animation offsets              |
+| 0x84   | 4    | superModelOffset | Offset to supermodel reference        |
+| 0x88   | 12   | boundMin       | Bounding box minimum (x, y, z)          |
+| 0x94   | 12   | boundMax       | Bounding box maximum (x, y, z)          |
+| 0xA0   | 4    | radius         | Bounding sphere radius                  |
+| 0xA4   | 4    | animationScale | Animation scale factor                  |
+| 0xA8   | 64   | superModelName | Supermodel name (null-terminated)       |
+
+@section animation_header Animation Header (0xC4 bytes)
+
+Extends GeometryHeader with animation-specific data.
+
+| Offset | Size | Field          | Description                             |
+|--------|------|----------------|-----------------------------------------|
+| 0x00   | 112  | (GeometryHeader) | Inherited geometry header             |
+| 0x70   | 4    | length         | Animation length in seconds             |
+| 0x74   | 4    | transitionTime | Transition time in seconds              |
+| 0x78   | 64   | animRoot       | Root node name for animation            |
+| 0xB8   | 12   | events         | Array of animation events               |
+
+@section array_header Array Header Pattern
+
+Arrays throughout the format use a consistent 12-byte header:
+
+| Offset | Size | Field     | Description                               |
+|--------|------|-----------|-------------------------------------------|
+| 0x00   | 4    | offset    | Offset to array data (relative to model)  |
+| 0x04   | 4    | count     | Number of elements in array               |
+| 0x08   | 4    | allocated | Allocated capacity (runtime, ignore)      |
+
+@section node_header Node Header (0x70 bytes)
+
+Base header for all node types in the hierarchy.
+
+| Offset | Size | Field              | Description                          |
+|--------|------|--------------------|--------------------------------------|
+| 0x00   | 24   | nodeRoutines[6]    | Function pointers (runtime only)     |
+| 0x18   | 4    | inheritColor       | Inherit color from parent            |
+| 0x1C   | 4    | partNumber         | Part number (-1 if none)             |
+| 0x20   | 32   | name               | Node name (null-terminated)          |
+| 0x40   | 4    | geometryHeaderOffset | Offset to parent geometry header   |
+| 0x44   | 4    | parentNodeOffset   | Offset to parent node                |
+| 0x48   | 12   | children           | Array of child node offsets          |
+| 0x54   | 12   | controllerKeys     | Array of controller keys             |
+| 0x60   | 12   | controllerData     | Array of controller float data       |
+| 0x6C   | 4    | flags              | Node type flags (see NodeFlags)      |
+
+@subsection node_flags Node Flags
+
+Node type is determined by flags at offset 0x6C:
+
+| Flag       | Value  | Node Type    |
+|------------|--------|--------------|
+| HasHeader  | 0x0001 | Base node    |
+| HasLight   | 0x0002 | Light node   |
+| HasEmitter | 0x0004 | Emitter node |
+| HasCamera  | 0x0008 | Camera node  |
+| HasReference | 0x0010 | Reference node |
+| HasMesh    | 0x0020 | TriMesh node |
+| HasSkin    | 0x0040 | SkinMesh node |
+| HasAnim    | 0x0080 | AnimMesh node |
+| HasDangly  | 0x0100 | DanglyMesh node |
+| HasAABB    | 0x0200 | AABBMesh node |
+
+@section light_node Light Node (0xCC bytes)
+
+Extends NodeHeader with lighting properties.
+
+| Offset | Size | Field           | Description                            |
+|--------|------|-----------------|----------------------------------------|
+| 0x00   | 112  | (NodeHeader)    | Inherited node header                  |
+| 0x70   | 4    | flareRadius     | Lens flare radius                      |
+| 0x74   | 12   | something1      | Unknown array                          |
+| 0x80   | 12   | flareSizes      | Array of flare sizes                   |
+| 0x8C   | 12   | flarePositions  | Array of flare positions               |
+| 0x98   | 12   | flareColorShifts | Array of color shifts                 |
+| 0xA4   | 12   | textureNames    | Array of flare texture names           |
+| 0xB0   | 4    | lightPriority   | Light priority (0-5)                   |
+| 0xB4   | 4    | ambientOnly     | Ambient-only flag                      |
+| 0xB8   | 4    | dynamicType     | Dynamic type (0-2)                     |
+| 0xBC   | 4    | affectDynamic   | Affect dynamic objects flag            |
+| 0xC0   | 4    | shadow          | Cast shadows flag                      |
+| 0xC4   | 4    | generateFlare   | Generate lens flare flag               |
+| 0xC8   | 4    | fadingLight     | Fading light flag                      |
+
+@section emitter_node Emitter Node (0x148 bytes)
+
+Extends NodeHeader with particle emitter properties.
+
+| Offset | Size | Field        | Description                              |
+|--------|------|--------------|------------------------------------------|
+| 0x00   | 112  | (NodeHeader) | Inherited node header                    |
+| 0x70   | 4    | deadSpace    | Dead space around emitter                |
+| 0x74   | 4    | blastRadius  | Blast radius                             |
+| 0x78   | 4    | blastLength  | Blast length                             |
+| 0x7C   | 4    | xGrid        | Texture grid X divisions                 |
+| 0x80   | 4    | yGrid        | Texture grid Y divisions                 |
+| 0x84   | 4    | spawnType    | 0=particles/sec, 1=particles/meter       |
+| 0x88   | 32   | update       | Update type string                       |
+| 0xA8   | 32   | render       | Render type string                       |
+| 0xC8   | 32   | blend        | Blend mode string                        |
+| 0xE8   | 64   | texture      | Texture name                             |
+| 0x128  | 16   | chunkName    | Chunk model name                         |
+| 0x138  | 4    | twoSidedTex  | Two-sided texture flag                   |
+| 0x13C  | 4    | loop         | Loop animation flag                      |
+| 0x140  | 2    | renderOrder  | Render order                             |
+| 0x142  | 2    | pad          | Padding                                  |
+| 0x144  | 4    | emitterFlags | Emitter behavior flags                   |
+
+@subsection emitter_types Emitter Type Strings
+
+**Update types:**
+- `fountain` - Continuous stream
+- `single` - Single burst
+- `explosion` - Explosive burst
+- `lightning` - Lightning effect
+
+**Render types:**
+- `normal` - Standard billboard
+- `linked` - Connected particles
+- `billboard_to_local_z` - Billboard facing local Z
+- `billboard_to_world_z` - Billboard facing world Z
+- `aligned_to_world_z` - Aligned to world Z axis
+- `aligned_to_particle_dir` - Aligned to velocity
+- `motion_blur` - Motion blur effect
+
+**Blend modes:**
+- `normal` - Normal blending
+- `punch-through` - Alpha test
+- `lighten` - Additive blending
+
+@section reference_node Reference Node (0xB4 bytes)
+
+Extends NodeHeader with external model reference.
+
+| Offset | Size | Field        | Description                              |
+|--------|------|--------------|------------------------------------------|
+| 0x00   | 112  | (NodeHeader) | Inherited node header                    |
+| 0x70   | 64   | refModel     | Referenced model name                    |
+| 0xB0   | 4    | reattachable | Can be reattached flag                   |
+
+@section mesh_header Mesh Header (0x270 bytes)
+
+Extends NodeHeader with mesh rendering data. Base for all mesh types.
+
+| Offset | Size | Field              | Description                          |
+|--------|------|--------------------|--------------------------------------|
+| 0x00   | 112  | (NodeHeader)       | Inherited node header                |
+| 0x70   | 8    | meshRoutines[2]    | Function pointers (runtime)          |
+| 0x78   | 12   | faces              | Array of face data                   |
+| 0x84   | 12   | boundMin           | Mesh bounding box minimum            |
+| 0x90   | 12   | boundMax           | Mesh bounding box maximum            |
+| 0x9C   | 4    | radius             | Mesh bounding radius                 |
+| 0xA0   | 12   | average            | Average vertex position              |
+| 0xAC   | 12   | diffuse            | Diffuse color (RGB)                  |
+| 0xB8   | 12   | ambient            | Ambient color (RGB)                  |
+| 0xC4   | 12   | specular           | Specular color (RGB)                 |
+| 0xD0   | 4    | shininess          | Specular shininess                   |
+| 0xD4   | 4    | shadow             | Cast shadows flag                    |
+| 0xD8   | 4    | beaming            | Beaming flag                         |
+| 0xDC   | 4    | render             | Render flag                          |
+| 0xE0   | 4    | transparencyHint   | Transparency hint                    |
+| 0xE4   | 4    | renderHint         | Render hint                          |
+| 0xE8   | 192  | textures[3][64]    | Texture names (3 slots)              |
+| 0x1A8  | 64   | materialName       | Material/MTR name                    |
+| 0x1E8  | 4    | tileFade           | Tile fade group                      |
+| 0x1EC  | 12   | vertexIndices      | Vertex index array                   |
+| 0x1F8  | 12   | leftOverFaces      | Leftover faces array                 |
+| 0x204  | 12   | vertexIndicesCount | Vertex indices count array           |
+| 0x210  | 12   | rawVertexIndices   | Raw vertex indices array             |
+| 0x21C  | 4    | something3Offset   | Unknown offset                       |
+| 0x220  | 4    | something3Count    | Unknown count                        |
+| 0x224  | 1    | triangleMode       | Triangle mode (0=list, 1=strip)      |
+| 0x225  | 3    | pad                | Padding                              |
+| 0x228  | 4    | tempMeshData       | Temporary data (runtime)             |
+| 0x22C  | 4    | vertsOffset        | Offset to vertices in raw data       |
+| 0x230  | 2    | vertexCount        | Number of vertices                   |
+| 0x232  | 2    | textureCount       | Number of texture coordinates sets   |
+| 0x234  | 16   | tvertsOffset[4]    | Offsets to UV sets in raw data       |
+| 0x244  | 4    | normalsOffset      | Offset to normals in raw data        |
+| 0x248  | 4    | colorsOffset       | Offset to vertex colors              |
+| 0x24C  | 24   | bumpmapAnim1-6Offset | Bumpmap animation offsets (6 x 4B) |
+| 0x264  | 1    | lightMapped        | Light mapped flag                    |
+| 0x265  | 1    | rotateTexture      | Rotate texture flag                  |
+| 0x266  | 2    | pad2               | Padding                              |
+| 0x268  | 4    | faceNormalSumDiv2  | Face normal sum / 2                  |
+| 0x26C  | 4    | unknown1           | Unknown                              |
+
+@subsection face_structure Face Structure (0x20 bytes)
+
+Each face in the faces array:
+
+| Offset | Size | Field          | Description                            |
+|--------|------|----------------|----------------------------------------|
+| 0x00   | 12   | planeNormal    | Face plane normal (x, y, z)            |
+| 0x0C   | 4    | planeDistance  | Distance from origin                   |
+| 0x10   | 4    | surface        | Surface material index                 |
+| 0x14   | 6    | adjacentFaces[3] | Adjacent face indices (-1 if none)   |
+| 0x1A   | 6    | vertexIndices[3] | Vertex indices for this face         |
+
+@section skin_mesh SkinMesh Header (0x2D4 bytes)
+
+Extends MeshHeader with skeletal animation data.
+
+| Offset | Size | Field                | Description                        |
+|--------|------|----------------------|------------------------------------|
+| 0x00   | 624  | (MeshHeader)         | Inherited mesh header              |
+| 0x270  | 12   | weights              | Bone weight array                  |
+| 0x27C  | 4    | skinWeightsOffset    | Offset to weights in raw data      |
+| 0x280  | 4    | skinBoneRefsOffset   | Offset to bone refs in raw data    |
+| 0x284  | 4    | nodeToBoneMapOffset  | Node to bone map offset            |
+| 0x288  | 4    | nodeToBoneCount      | Node to bone map count             |
+| 0x28C  | 12   | qBoneRefInv          | Inverse bone quaternions array     |
+| 0x298  | 12   | tBoneRefInv          | Inverse bone translations array    |
+| 0x2A4  | 12   | boneConstantIndices  | Bone constant indices array        |
+| 0x2B0  | 34   | boneNodeNumbers[17]  | Bone node number mapping           |
+| 0x2D2  | 2    | pad                  | Padding                            |
+
+@section anim_mesh AnimMesh Header (0x2A8 bytes)
+
+Extends MeshHeader with vertex animation data.
+
+| Offset | Size | Field            | Description                          |
+|--------|------|------------------|--------------------------------------|
+| 0x00   | 624  | (MeshHeader)     | Inherited mesh header                |
+| 0x270  | 4    | samplePeriod     | Animation sample period in seconds   |
+| 0x274  | 12   | animVerts        | Animated vertices array              |
+| 0x280  | 12   | animTVerts       | Animated texture coords array        |
+| 0x28C  | 12   | animNormals      | Animated normals array               |
+| 0x298  | 4    | vertexSetsOffset | Vertex sets offset                   |
+| 0x29C  | 4    | textureSetsOffset | Texture sets offset                 |
+| 0x2A0  | 4    | vertexSetCount   | Number of vertex animation sets      |
+| 0x2A4  | 4    | textureSetCount  | Number of texture animation sets     |
+
+@section dangly_mesh DanglyMesh Header (0x288 bytes)
+
+Extends MeshHeader with cloth/physics simulation data.
+
+| Offset | Size | Field        | Description                              |
+|--------|------|--------------|------------------------------------------|
+| 0x00   | 624  | (MeshHeader) | Inherited mesh header                    |
+| 0x270  | 12   | constraints  | Per-vertex constraint values array       |
+| 0x27C  | 4    | displacement | Maximum displacement                     |
+| 0x280  | 4    | tightness    | Spring tightness                         |
+| 0x284  | 4    | period       | Oscillation period                       |
+
+@section aabb_mesh AABBMesh Header (0x274 bytes)
+
+Extends MeshHeader with AABB collision tree.
+
+| Offset | Size | Field          | Description                            |
+|--------|------|----------------|----------------------------------------|
+| 0x00   | 624  | (MeshHeader)   | Inherited mesh header                  |
+| 0x270  | 4    | aabbTreeOffset | Offset to AABB tree root               |
+
+@subsection aabb_entry AABB Tree Entry
+
+Each node in the AABB tree:
+
+| Offset | Size | Field     | Description                               |
+|--------|------|-----------|-------------------------------------------|
+| 0x00   | 12   | boundMin  | Node bounding box minimum                 |
+| 0x0C   | 12   | boundMax  | Node bounding box maximum                 |
+| 0x18   | 4    | leftOffset | Offset to left child (0xFFFFFFFF if leaf)|
+| 0x1C   | 4    | rightOffset | Offset to right child                   |
+| 0x20   | 4    | leafFace  | Face index if leaf node                   |
+| 0x24   | 4    | plane     | Split plane                               |
+
+@section controller_system Controller System
+
+Controllers store animated properties. Each controller key (0x0C bytes):
+
+| Offset | Size | Field      | Description                              |
+|--------|------|------------|------------------------------------------|
+| 0x00   | 4    | type       | Controller type ID                       |
+| 0x04   | 2    | rows       | Number of keyframes                      |
+| 0x06   | 2    | keyOffset  | Offset into controller data (time keys)  |
+| 0x08   | 2    | dataOffset | Offset into controller data (values)     |
+| 0x0A   | 1    | columns    | Number of values per keyframe            |
+| 0x0B   | 1    | padding    | Alignment padding                        |
+
+Common controller type IDs:
+- 8: Position (3 floats)
+- 20: Orientation (4 floats, quaternion)
+- 36: Scale (1 float)
+- 76: Color (3 floats)
+- 88: Radius (1 float)
+- 96: Shadow radius (1 float)
+- 100: Vertical displacement (1 float)
+- 140: Alpha (1 float)
+- 380: Birth rate (1 float)
+
+@section structure_hierarchy Structure Hierarchy
+
+@verbatim
+FileHeader
+    |
+    v
+GeometryHeader (0x70)
+    |
+    +-- ModelHeader (0xE8) --> NodeHeader --> [specialized nodes]
+    |                              |
+    +-- AnimationHeader (0xC4)     +-- LightNodeData (0xCC)
+                                   +-- EmitterNodeData (0x148)
+                                   +-- ReferenceNodeData (0xB4)
+                                   +-- MeshHeader (0x270)
+                                           |
+                                           +-- SkinMeshHeader (0x2D4)
+                                           +-- AnimMeshHeader (0x2A8)
+                                           +-- DanglyMeshHeader (0x288)
+                                           +-- AABBMeshHeader (0x274)
+@endverbatim
+
+@section raw_data Raw Data Section
+
+The raw data section contains packed vertex data referenced by offsets in mesh headers.
+Data is stored in the following order (if present):
+
+1. Vertex positions (3 floats per vertex)
+2. Texture coordinates per UV set (2 floats per vertex)
+3. Vertex normals (3 floats per vertex)
+4. Vertex colors (if colorsOffset != 0xFFFFFFFF)
+5. Skin weights (4 floats per vertex for skin meshes)
+6. Bone references (4 int16 per vertex for skin meshes)
+
+@see borealis::nwn::mdl::NodeFlags
+@see borealis::nwn::mdl::NodeType
+@see borealis::nwn::mdl::ControllerType
+@see borealis::nwn::mdl::GeometryType
+
+*/

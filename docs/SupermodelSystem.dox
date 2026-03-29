@@ -1,0 +1,193 @@
+/**
+@page supermodel_system Supermodel System
+
+@tableofcontents
+
+@section supermodel_overview Overview
+
+NWN models support single-inheritance through supermodels. A model can declare a parent
+(supermodel) whose animations and node properties are inherited. This allows, for example,
+a creature model to inherit a common set of walk/run/attack animations from a base skeleton
+while adding its own appearance-specific meshes.
+
+The supermodel chain is declared in the MDL header:
+
+@code
+setsupermodel c_halfling c_yourrace_skel
+@endcode
+
+Here `c_halfling` inherits animations from `c_yourrace_skel`. If `c_yourrace_skel` in turn
+has its own supermodel, the chain continues. The chain terminates when a model has `NULL`
+as its supermodel name.
+
+@section how_merging_works How Merging Works
+
+When the loader resolves supermodels, it walks the chain from the most ancestral supermodel
+down to the target model, merging at each step:
+
+1. **Animation inheritance.** Animations defined only in the supermodel are copied into the
+   derived model. If both the supermodel and the derived model define an animation with the
+   same name, the derived model's version takes precedence.
+
+2. **Node tree merging.** Nodes present in the supermodel but absent in the derived model
+   are grafted into the derived model's tree at the corresponding parent. Existing nodes
+   in the derived model are not overwritten.
+
+3. **Part number propagation.** Supermodel nodes carry part numbers used for body-part
+   compositing. These are merged into matching derived-model nodes so the renderer can
+   identify which geometry slot each node belongs to.
+
+@section loading_with_supermodels Loading with Supermodel Resolution
+
+@subsection filesystem_loading Filesystem Loading
+
+When loading from the filesystem, the loader searches the same directory as the MDL
+file for supermodels:
+
+@code{.cpp}
+MdlLoader loader;
+
+// Loads c_halfling.mdl and recursively loads any supermodels
+// found in the same directory.
+auto result = loader.loadFromFile("models/c_halfling.mdl");
+@endcode
+
+If the supermodel file is not found, loading still succeeds but the model will be
+missing inherited animations.
+
+@subsection memory_loading_basic Memory Loading (All Dependencies Known)
+
+When all supermodels are available upfront, pass them all in the `ModelDataMap`:
+
+@code{.cpp}
+MdlLoader loader;
+ModelDataMap rawModels;
+
+rawModels["c_halfling"] = { halflingData.data(), halflingData.size() };
+rawModels["c_yourrace_skel"] = { skelData.data(), skelData.size() };
+
+auto result = loader.loadFromMemory("c_halfling", rawModels);
+if (result) {
+    // Model is fully loaded with inherited animations
+}
+@endcode
+
+Keys in the map must be lowercase model names without the `.mdl` extension.
+
+@subsection lazy_loading Lazy Loading (Dependencies Discovered at Runtime)
+
+When loading from archives where you don't know the full dependency chain upfront,
+the loader can tell you which models are missing so you can fetch them incrementally.
+
+@code{.cpp}
+MdlLoader loader;
+ModelDataMap rawModels;
+
+// Start with just the target model
+rawModels["c_halfling"] = fetchFromArchive("c_halfling.mdl");
+
+auto result = loader.loadFromMemoryWithDeps("c_halfling", rawModels);
+
+// Keep fetching until all dependencies are satisfied
+while (result.needsMoreData()) {
+    for (const auto& name : result.missingModels) {
+        rawModels[name] = fetchFromArchive(name + ".mdl");
+    }
+    result = loader.loadFromMemoryWithDeps("c_halfling", rawModels);
+}
+
+if (result.failed()) {
+    std::cerr << result.error->message << "\n";
+} else {
+    Model& model = *result.model;
+    // Fully loaded
+}
+@endcode
+
+@subsection precomputing_deps Pre-computing Dependencies
+
+If you want to batch-fetch all dependencies before loading, use the static dependency
+resolution methods:
+
+@code{.cpp}
+// Quick-parse just the supermodel name from raw data
+auto superName = MdlLoader::getSupermodelName(rawData);
+if (superName && !superName->empty()) {
+    // Fetch this supermodel
+}
+
+// Or get the full transitive dependency list
+auto missing = MdlLoader::getMissingDependencies("c_halfling", rawModels);
+if (missing) {
+    // missing.value() contains model names in load order
+    // (most ancestral supermodel first)
+    for (const auto& dep : *missing) {
+        rawModels[dep] = fetchFromArchive(dep + ".mdl");
+    }
+}
+@endcode
+
+@section single_loading Loading Without Supermodels
+
+If you only need the model's own data without inherited animations, use the single-load
+methods:
+
+@code{.cpp}
+// From file
+auto result = MdlLoader::loadSingleFromFile("c_halfling.mdl");
+
+// From memory
+auto result = MdlLoader::loadSingle(rawData);
+@endcode
+
+These are static methods that skip supermodel resolution entirely.
+
+@section supermodel_chain Supermodel Chain Example
+
+A typical NWN character model chain:
+
+@verbatim
+c_halfling
+  supermodel: c_yourrace_skel
+    supermodel: NULL (chain ends)
+@endverbatim
+
+After loading `c_halfling`:
+- `c_halfling` contains its own mesh nodes (body, head, etc.)
+- `c_yourrace_skel` provides shared animations (walk, run, attack, etc.)
+- The final `c_halfling` model has all animations from both
+
+@section animation_inheritance Animation Inheritance Details
+
+Animations are matched by name. When merging:
+
+- If only the supermodel has animation "walk", it is copied to the derived model.
+- If only the derived model has animation "custom_idle", it is kept as-is.
+- If both have animation "attack1", the derived model's version is used.
+
+Within each inherited animation, the node tree is also matched by name. Animation
+keyframe controllers from the supermodel's nodes apply to matching nodes in the
+derived model's hierarchy.
+
+@section format_detection Format Detection
+
+The loader auto-detects whether data is binary or ASCII:
+
+- Binary MDL files begin with 4 zero bytes.
+- ASCII MDL files begin with text (typically `newmodel` or `filedependancy`).
+
+Use `MdlLoader::isBinaryFormat()` if you need to check explicitly:
+
+@code{.cpp}
+if (MdlLoader::isBinaryFormat(rawData)) {
+    // Binary format
+} else {
+    // ASCII format
+}
+@endcode
+
+@see borealis::nwn::mdl::MdlLoader
+@see borealis::nwn::mdl::LoadFromMemoryResult
+@see borealis::nwn::mdl::Model
+
+*/
