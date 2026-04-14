@@ -18,6 +18,7 @@
 #include "internal/BinaryParser.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace borealis::nwn::mdl::internal
 {
@@ -81,6 +82,49 @@ namespace borealis::nwn::mdl::internal
         for (auto& anim : model.animations)
         {
             anim.animationScale = model.animationScale;
+        }
+
+        // Resolve every skin mesh's bone partNumbers to node names against this
+        // model's own hierarchy, BEFORE any supermodel merge. Node names are stable
+        // across the merge; partNumbers are not — two models can reuse the same
+        // number for different nodes, and the renderer would otherwise rig cloned
+        // supermodel skins to whichever collision winner lands in the merged tree.
+        if (model.rootNode)
+        {
+            std::unordered_map<int, std::string> partNumToName;
+            auto collect = [&](this auto& self, const Node* node) -> void
+            {
+                if (!node) return;
+                const auto& base = node->base();
+                if (base.partNumber >= 0)
+                {
+                    partNumToName[base.partNumber] = base.name;
+                }
+                for (const auto& child : base.children) self(child.get());
+            };
+            collect(model.rootNode.get());
+
+            auto resolve = [&](this auto& self, Node* node) -> void
+            {
+                if (!node) return;
+                if (auto* skin = std::get_if<SkinMeshNode>(&node->data))
+                {
+                    for (size_t i = 0; i < skin->boneNodeNumbers.size(); ++i)
+                    {
+                        int16_t p = skin->boneNodeNumbers[i];
+                        if (p >= 0)
+                        {
+                            auto it = partNumToName.find(p);
+                            if (it != partNumToName.end())
+                            {
+                                skin->boneNames[i] = it->second;
+                            }
+                        }
+                    }
+                }
+                for (auto& child : node->base().children) self(child.get());
+            };
+            resolve(model.rootNode.get());
         }
 
         return model;
@@ -787,7 +831,27 @@ namespace borealis::nwn::mdl::internal
         parseNodeHeader(*header, skinNode);
         parseMeshData(*header, skinNode.mesh);
 
-        std::ranges::copy(header->boneNodeNumbers, skinNode.boneNodeNumbers.begin());
+        // `boneindexarray` (our `nodeToBoneMap`) is a sparse **forward** map indexed by
+        // node partNumber, whose values are the bone's slot within this skin mesh
+        // (0..MAX_SKIN_BONES-1), or -1 for nodes that aren't bones of this skin.
+        // skinBoneRefs per vertex carries slot indices, so we invert the map into
+        // `boneNodeNumbers[slot] = partNumber`.
+        skinNode.boneNodeNumbers.fill(-1);
+        if (header->nodeToBoneMapOffset != 0xFFFFFFFF && header->nodeToBoneCount > 0)
+        {
+            const auto* map = resolveModelPtr<int16_t>(header->nodeToBoneMapOffset);
+            if (map)
+            {
+                for (uint32_t partNum = 0; partNum < header->nodeToBoneCount; ++partNum)
+                {
+                    int16_t slot = map[partNum];
+                    if (slot >= 0 && static_cast<size_t>(slot) < skinNode.boneNodeNumbers.size())
+                    {
+                        skinNode.boneNodeNumbers[slot] = static_cast<int16_t>(partNum);
+                    }
+                }
+            }
+        }
 
         if (header->skinWeightsOffset != 0xFFFFFFFF)
         {

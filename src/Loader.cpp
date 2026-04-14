@@ -674,6 +674,7 @@ namespace borealis::nwn::mdl
                     copy.skinWeights = srcNode.skinWeights;
                     copy.skinBoneRefs = srcNode.skinBoneRefs;
                     copy.boneNodeNumbers = srcNode.boneNodeNumbers;
+                    copy.boneNames = srcNode.boneNames;
                     copy.qBoneRefInv = srcNode.qBoneRefInv;
                     copy.tBoneRefInv = srcNode.tBoneRefInv;
                 }
@@ -740,6 +741,32 @@ namespace borealis::nwn::mdl
             else
             {
                 Node* derivedMatch = derivedNodes[childName];
+
+                // If BOTH trees have a SkinMeshNode at this name, override the derived
+                // skin's geometry and rigging with the supermodel's — but keep the
+                // derived's material (textures). Derived models (e.g. c_drggold) carry
+                // a "shadow" skin mesh whose `boneindexarray` references partNumbers
+                // in the derived's namespace, landing on the wrong nodes after merge
+                // (front-leg bones for gold, unresolved for white). The supermodel's
+                // skin mesh has the correct rigging for the inherited skeleton; the
+                // derived's contribution is just the recoloured textures.
+                if (std::holds_alternative<SkinMeshNode>(derivedMatch->data) &&
+                    std::holds_alternative<SkinMeshNode>(superChild->data))
+                {
+                    auto& derivedSkin = std::get<SkinMeshNode>(derivedMatch->data);
+                    const auto& superSkin = std::get<SkinMeshNode>(superChild->data);
+                    MeshMaterial keepMaterial = derivedSkin.mesh.material;
+                    derivedSkin.mesh = superSkin.mesh;
+                    derivedSkin.mesh.material = std::move(keepMaterial);
+                    derivedSkin.weights = superSkin.weights;
+                    derivedSkin.skinWeights = superSkin.skinWeights;
+                    derivedSkin.skinBoneRefs = superSkin.skinBoneRefs;
+                    derivedSkin.boneNodeNumbers = superSkin.boneNodeNumbers;
+                    derivedSkin.boneNames = superSkin.boneNames;
+                    derivedSkin.qBoneRefInv = superSkin.qBoneRefInv;
+                    derivedSkin.tBoneRefInv = superSkin.tBoneRefInv;
+                }
+
                 mergeMissingNodes(derivedMatch, superChild.get(), derivedNodes);
             }
         }

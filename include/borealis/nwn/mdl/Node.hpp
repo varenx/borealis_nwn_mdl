@@ -301,7 +301,13 @@ namespace borealis::nwn::mdl
         std::vector<SkinWeight> weights; ///< Per-vertex weights (ASCII format).
         std::vector<float> skinWeights; ///< Packed weights (4 per vertex, binary).
         std::vector<int16_t> skinBoneRefs; ///< Bone references (4 per vertex).
-        std::array<int16_t, 17> boneNodeNumbers{}; ///< Bone node number mapping.
+        /// `indexmapping[64]`: bone slot → owning-model node partNumber. `MAX_SKIN_BONES = 64`.
+        std::array<int16_t, 64> boneNodeNumbers{};
+        /// Node names for each bone slot, resolved against the owning model's node
+        /// hierarchy at parse time. This is what the renderer should key on — the raw
+        /// `boneNodeNumbers` are authored in the owning model's partNumber namespace
+        /// and become meaningless after a supermodel merge where partNumbers collide.
+        std::array<std::string, 64> boneNames;
         std::vector<glm::quat> qBoneRefInv; ///< Inverse bone rotations.
         std::vector<glm::vec3> tBoneRefInv; ///< Inverse bone translations.
     };

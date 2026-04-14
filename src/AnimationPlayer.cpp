@@ -260,9 +260,6 @@ namespace borealis::nwn::mdl
         {
             transform.position =
                 internal::interpolatePosition(*animBase.positionController, m_CurrentTime);
-            // Per NWN MDL v5 spec, `setanimationscale` uniformly scales animated
-            // positions. Applied at playback so supermodel-inherited animations
-            // honour their own owning-model scale.
             if (m_CurrentAnim->animationScale != 1.0f)
             {
                 transform.position *= m_CurrentAnim->animationScale;

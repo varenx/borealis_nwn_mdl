@@ -239,8 +239,11 @@ namespace borealis::nwn::mdl::internal
         ArrayHeader qBoneRefInv;
         ArrayHeader tBoneRefInv;
         ArrayHeader boneConstantIndices;
-        int16_t boneNodeNumbers[17];
-        int16_t pad;
+        /// `indexmapping[64]` per the MDL v5 spec — bone slot → node partNumber.
+        /// `MAX_SKIN_BONES = 64`; earlier revisions of this struct used 17 and silently
+        /// dropped any bone past slot 16 because the header was 92 bytes shorter than
+        /// the on-disk layout.
+        int16_t boneNodeNumbers[64];
     };
     struct AnimMeshHeader : MeshHeader
     {
