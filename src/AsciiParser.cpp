@@ -93,6 +93,13 @@ namespace borealis::nwn::mdl::internal
                                          std::to_string(m_Line) + ": " + e.what()));
         }
 
+        // Stamp each animation with the owning model's animationScale so
+        // supermodel-inherited animations retain their authored scale after merge.
+        for (auto& anim : model.animations)
+        {
+            anim.animationScale = model.animationScale;
+        }
+
         return model;
     }
 
@@ -612,6 +619,28 @@ namespace borealis::nwn::mdl::internal
                 int count = readInt();
                 parseWeights(std::get<SkinMeshNode>(node.data), count);
             }
+            // AABB-specific
+            else if (nodeType == "aabb" && token == "aabb")
+            {
+                auto& aabbNode = std::get<AABBMeshNode>(node.data);
+                aabbNode.aabbTree = parseAABBEntry();
+            }
+            else if (nodeType == "aabb" && token == "multimaterial")
+            {
+                int count = readInt();
+                parseMultiMaterial(std::get<AABBMeshNode>(node.data), count);
+            }
+            // Per-vertex normals / tangents (NWN:EE)
+            else if (meshData && token == "normals")
+            {
+                int count = readInt();
+                parseNormals(*meshData, count);
+            }
+            else if (meshData && token == "tangents")
+            {
+                int count = readInt();
+                parseTangents(*meshData, count);
+            }
             // Dangly-specific
             else if (nodeType == "danglymesh" && token == "constraints")
             {
@@ -1098,6 +1127,77 @@ namespace borealis::nwn::mdl::internal
     }
     void AsciiMdlParser::parseAABBAttributes([[maybe_unused]] AABBMeshNode& node)
     {
+    }
+
+    auto AsciiMdlParser::parseAABBEntry() -> std::unique_ptr<AABBEntry>
+    {
+        // Spec (§AABB Node Fields): each `aabb` entry is one line:
+        //   minx miny minz maxx maxy maxz faceIndex [direction]
+        // If faceIndex is -1 the node is interior and two recursive children
+        // follow. Otherwise it is a leaf that indexes into the face list.
+        auto entry = std::make_unique<AABBEntry>();
+        entry->boundMin = readVec3();
+        entry->boundMax = readVec3();
+        int faceIndex = readInt();
+
+        // Optional direction bitmask — present in compiler output, absent in
+        // many hand-authored files.
+        skipSpacesOnly();
+        if (m_Pos < m_Text.size() && m_Text[m_Pos] != '\n')
+        {
+            auto tok = peekToken();
+            if (!tok.empty() && (std::isdigit(static_cast<unsigned char>(tok[0])) ||
+                                 tok[0] == '-' || tok[0] == '+'))
+            {
+                entry->direction = static_cast<uint32_t>(readInt());
+            }
+        }
+
+        if (faceIndex == -1)
+        {
+            entry->leafFace = 0xFFFFFFFFu;
+            entry->left = parseAABBEntry();
+            entry->right = parseAABBEntry();
+        }
+        else
+        {
+            entry->leafFace = static_cast<uint32_t>(faceIndex);
+        }
+
+        return entry;
+    }
+
+    void AsciiMdlParser::parseMultiMaterial(AABBMeshNode& node, const int count)
+    {
+        node.multiMaterial.reserve(count);
+        for (int i = 0; i < count; ++i)
+        {
+            node.multiMaterial.emplace_back(readToken());
+        }
+    }
+
+    void AsciiMdlParser::parseNormals(MeshData& mesh, const int count)
+    {
+        mesh.normals.reserve(count);
+        for (int i = 0; i < count; ++i)
+        {
+            mesh.normals.emplace_back(readVec3());
+        }
+    }
+
+    void AsciiMdlParser::parseTangents(MeshData& mesh, const int count)
+    {
+        // Spec: `tangents N` followed by N `x y z w` lines. xyz = tangent
+        // vector, w = handedness sign (+/- 1).
+        mesh.tangents.reserve(count);
+        mesh.handedness.reserve(count);
+        for (int i = 0; i < count; ++i)
+        {
+            glm::vec3 t = readVec3();
+            float w = readFloat();
+            mesh.tangents.emplace_back(t);
+            mesh.handedness.emplace_back(w);
+        }
     }
 
     void AsciiMdlParser::parseVertices(MeshData& mesh, int count)

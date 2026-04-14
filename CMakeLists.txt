@@ -9,10 +9,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(BOREALIS_NWN_MDL_SOURCES
     src/Loader.cpp
     src/BinaryParser.cpp
+    src/BinaryWriter.cpp
     src/AsciiParser.cpp
     src/AsciiWriter.cpp
     src/AnimationPlayer.cpp
     src/MaterialLoader.cpp
+    src/TxiLoader.cpp
     src/texture/TextureLoader.cpp
     src/texture/TgaLoader.cpp
     src/texture/DdsLoader.cpp

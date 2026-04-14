@@ -194,8 +194,42 @@ namespace borealis::nwn::mdl
         m_AnimatedTransforms.clear();
         m_AnimatedEmitterProperties.clear();
 
-        applyAnimationToNode(m_CurrentAnim->rootNode.get(), m_Model->rootNode.get());
+        // Per the NWN MDL v5 spec, an animation may be rooted at a named subtree
+        // (animroot) rather than the whole model. Pair the animation's root with the
+        // model node that matches its name so name-keyed recursion resolves properly.
+        const Node* modelPair = m_Model->rootNode.get();
+        const std::string& animRootName = m_CurrentAnim->animRoot;
+        if (!animRootName.empty() && animRootName != m_Model->rootNode->base().name)
+        {
+            if (const Node* found = findNodeByName(m_Model->rootNode.get(), animRootName))
+            {
+                modelPair = found;
+            }
+        }
+
+        applyAnimationToNode(m_CurrentAnim->rootNode.get(), modelPair);
         calculateBoneMatrices();
+    }
+
+    auto AnimationPlayer::findNodeByName(const Node* root, const std::string& name)
+        -> const Node*
+    {
+        if (!root)
+        {
+            return nullptr;
+        }
+        if (root->base().name == name)
+        {
+            return root;
+        }
+        for (const auto& child : root->base().children)
+        {
+            if (const Node* hit = findNodeByName(child.get(), name))
+            {
+                return hit;
+            }
+        }
+        return nullptr;
     }
 
     void AnimationPlayer::applyAnimationToNode(const Node* animNode, const Node* modelNode)
@@ -226,6 +260,13 @@ namespace borealis::nwn::mdl
         {
             transform.position =
                 internal::interpolatePosition(*animBase.positionController, m_CurrentTime);
+            // Per NWN MDL v5 spec, `setanimationscale` uniformly scales animated
+            // positions. Applied at playback so supermodel-inherited animations
+            // honour their own owning-model scale.
+            if (m_CurrentAnim->animationScale != 1.0f)
+            {
+                transform.position *= m_CurrentAnim->animationScale;
+            }
             transform.hasAnimation = true;
         }
 

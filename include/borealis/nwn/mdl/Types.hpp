@@ -312,7 +312,7 @@ namespace borealis::nwn::mdl
         case NodeType::AnimMesh:
             return "animmesh";
         case NodeType::DanglyMesh:
-            return "dangly";
+            return "danglymesh";
         case NodeType::AABBMesh:
             return "aabb";
         case NodeType::Unknown421:

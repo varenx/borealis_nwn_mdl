@@ -348,6 +348,11 @@ namespace borealis::nwn::mdl
     {
         MeshData mesh; ///< Geometry and material data.
         std::unique_ptr<AABBEntry> aabbTree; ///< AABB tree root.
+
+        /// Walk-surface material names for walkmesh `aabb` nodes. Each
+        /// entry on a face's `surfaceMaterial` indexes into this list.
+        /// Empty for non-walkmesh AABB nodes.
+        std::vector<std::string> multiMaterial;
     };
 
     /**

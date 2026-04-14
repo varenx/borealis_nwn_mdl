@@ -530,6 +530,26 @@ namespace borealis::nwn::mdl
         return data;
     }
 
+    namespace
+    {
+        void copyNodeBase(const NodeBase& src, NodeBase& dst)
+        {
+            dst.name = src.name;
+            dst.partNumber = src.partNumber;
+            dst.inheritColor = src.inheritColor;
+            dst.controllerKeys = src.controllerKeys;
+            dst.controllerData = src.controllerData;
+            dst.positionController = src.positionController;
+            dst.orientationController = src.orientationController;
+            dst.scaleController = src.scaleController;
+            dst.position = src.position;
+            dst.orientation = src.orientation;
+            dst.scale = src.scale;
+            // children intentionally not copied — unique_ptr is non-copyable and the
+            // caller re-clones the child list recursively.
+        }
+    } // namespace
+
     std::unique_ptr<Node> MdlLoader::cloneNode(const Node* source)
     {
         if (!source)
@@ -538,26 +558,152 @@ namespace borealis::nwn::mdl
         auto cloned = std::make_unique<Node>();
         cloned->type = source->type;
 
+        // Copy the NodeBase for every variant, then copy the variant-specific payload
+        // so supermodel-supplied nodes retain their mesh/light/emitter/skin data.
         std::visit(
-            [&cloned]<typename T0>(const T0& srcNode)
+            [&cloned](const auto& srcNode)
             {
-                using T = std::decay_t<T0>;
-                T clonedNode;
+                using T = std::decay_t<decltype(srcNode)>;
+                T copy;
+                copyNodeBase(srcNode, copy);
 
-                static_cast<NodeBase&>(clonedNode).name = srcNode.name;
-                static_cast<NodeBase&>(clonedNode).partNumber = srcNode.partNumber;
-                static_cast<NodeBase&>(clonedNode).inheritColor = srcNode.inheritColor;
-                static_cast<NodeBase&>(clonedNode).controllerKeys = srcNode.controllerKeys;
-                static_cast<NodeBase&>(clonedNode).controllerData = srcNode.controllerData;
-                static_cast<NodeBase&>(clonedNode).positionController = srcNode.positionController;
-                static_cast<NodeBase&>(clonedNode).orientationController =
-                    srcNode.orientationController;
-                static_cast<NodeBase&>(clonedNode).scaleController = srcNode.scaleController;
-                static_cast<NodeBase&>(clonedNode).position = srcNode.position;
-                static_cast<NodeBase&>(clonedNode).orientation = srcNode.orientation;
-                static_cast<NodeBase&>(clonedNode).scale = srcNode.scale;
+                if constexpr (std::is_same_v<T, LightNode>)
+                {
+                    copy.flareRadius = srcNode.flareRadius;
+                    copy.lightPriority = srcNode.lightPriority;
+                    copy.ambientOnly = srcNode.ambientOnly;
+                    copy.dynamicType = srcNode.dynamicType;
+                    copy.affectDynamic = srcNode.affectDynamic;
+                    copy.shadow = srcNode.shadow;
+                    copy.generateFlare = srcNode.generateFlare;
+                    copy.fadingLight = srcNode.fadingLight;
+                    copy.flare = srcNode.flare;
+                    copy.color = srcNode.color;
+                    copy.radius = srcNode.radius;
+                    copy.multiplier = srcNode.multiplier;
+                }
+                else if constexpr (std::is_same_v<T, EmitterNode>)
+                {
+                    copy.update = srcNode.update;
+                    copy.render = srcNode.render;
+                    copy.blend = srcNode.blend;
+                    copy.texture = srcNode.texture;
+                    copy.chunkName = srcNode.chunkName;
+                    copy.deadSpace = srcNode.deadSpace;
+                    copy.blastRadius = srcNode.blastRadius;
+                    copy.blastLength = srcNode.blastLength;
+                    copy.xGrid = srcNode.xGrid;
+                    copy.yGrid = srcNode.yGrid;
+                    copy.spawnType = srcNode.spawnType;
+                    copy.twoSidedTex = srcNode.twoSidedTex;
+                    copy.loop = srcNode.loop;
+                    copy.renderOrder = srcNode.renderOrder;
+                    copy.flags = srcNode.flags;
+                    copy.birthRate = srcNode.birthRate;
+                    copy.lifeExp = srcNode.lifeExp;
+                    copy.velocity = srcNode.velocity;
+                    copy.randVel = srcNode.randVel;
+                    copy.spread = srcNode.spread;
+                    copy.particleRot = srcNode.particleRot;
+                    copy.mass = srcNode.mass;
+                    copy.colorStart = srcNode.colorStart;
+                    copy.colorMid = srcNode.colorMid;
+                    copy.colorEnd = srcNode.colorEnd;
+                    copy.alphaStart = srcNode.alphaStart;
+                    copy.alphaMid = srcNode.alphaMid;
+                    copy.alphaEnd = srcNode.alphaEnd;
+                    copy.sizeStart = srcNode.sizeStart;
+                    copy.sizeMid = srcNode.sizeMid;
+                    copy.sizeEnd = srcNode.sizeEnd;
+                    copy.sizeStartY = srcNode.sizeStartY;
+                    copy.sizeMidY = srcNode.sizeMidY;
+                    copy.sizeEndY = srcNode.sizeEndY;
+                    copy.percentStart = srcNode.percentStart;
+                    copy.percentMid = srcNode.percentMid;
+                    copy.percentEnd = srcNode.percentEnd;
+                    copy.xSize = srcNode.xSize;
+                    copy.ySize = srcNode.ySize;
+                    copy.fps = srcNode.fps;
+                    copy.frameStart = srcNode.frameStart;
+                    copy.frameEnd = srcNode.frameEnd;
+                    copy.bounceCo = srcNode.bounceCo;
+                    copy.grav = srcNode.grav;
+                    copy.drag = srcNode.drag;
+                    copy.threshold = srcNode.threshold;
+                    copy.p2pBezier2 = srcNode.p2pBezier2;
+                    copy.p2pBezier3 = srcNode.p2pBezier3;
+                    copy.combineTime = srcNode.combineTime;
+                    copy.lightningDelay = srcNode.lightningDelay;
+                    copy.lightningRadius = srcNode.lightningRadius;
+                    copy.lightningScale = srcNode.lightningScale;
+                    copy.blurLength = srcNode.blurLength;
+                    copy.birthRateController = srcNode.birthRateController;
+                    copy.lifeExpController = srcNode.lifeExpController;
+                    copy.velocityController = srcNode.velocityController;
+                    copy.randVelController = srcNode.randVelController;
+                    copy.spreadController = srcNode.spreadController;
+                    copy.particleRotController = srcNode.particleRotController;
+                    copy.massController = srcNode.massController;
+                    copy.colorStartController = srcNode.colorStartController;
+                    copy.colorMidController = srcNode.colorMidController;
+                    copy.colorEndController = srcNode.colorEndController;
+                    copy.alphaStartController = srcNode.alphaStartController;
+                    copy.alphaMidController = srcNode.alphaMidController;
+                    copy.alphaEndController = srcNode.alphaEndController;
+                    copy.sizeStartController = srcNode.sizeStartController;
+                    copy.sizeMidController = srcNode.sizeMidController;
+                    copy.sizeEndController = srcNode.sizeEndController;
+                    copy.xSizeController = srcNode.xSizeController;
+                    copy.ySizeController = srcNode.ySizeController;
+                    copy.fpsController = srcNode.fpsController;
+                    copy.gravController = srcNode.gravController;
+                }
+                else if constexpr (std::is_same_v<T, ReferenceNode>)
+                {
+                    copy.refModel = srcNode.refModel;
+                    copy.reattachable = srcNode.reattachable;
+                }
+                else if constexpr (std::is_same_v<T, TriMeshNode>)
+                {
+                    copy.mesh = srcNode.mesh;
+                }
+                else if constexpr (std::is_same_v<T, SkinMeshNode>)
+                {
+                    copy.mesh = srcNode.mesh;
+                    copy.weights = srcNode.weights;
+                    copy.skinWeights = srcNode.skinWeights;
+                    copy.skinBoneRefs = srcNode.skinBoneRefs;
+                    copy.boneNodeNumbers = srcNode.boneNodeNumbers;
+                    copy.qBoneRefInv = srcNode.qBoneRefInv;
+                    copy.tBoneRefInv = srcNode.tBoneRefInv;
+                }
+                else if constexpr (std::is_same_v<T, AnimMeshNode>)
+                {
+                    copy.mesh = srcNode.mesh;
+                    copy.samplePeriod = srcNode.samplePeriod;
+                    copy.animVertices = srcNode.animVertices;
+                    copy.animTexCoords = srcNode.animTexCoords;
+                    copy.animNormals = srcNode.animNormals;
+                    copy.vertexSetCount = srcNode.vertexSetCount;
+                    copy.textureSetCount = srcNode.textureSetCount;
+                }
+                else if constexpr (std::is_same_v<T, DanglyMeshNode>)
+                {
+                    copy.mesh = srcNode.mesh;
+                    copy.constraints = srcNode.constraints;
+                    copy.displacement = srcNode.displacement;
+                    copy.tightness = srcNode.tightness;
+                    copy.period = srcNode.period;
+                }
+                else if constexpr (std::is_same_v<T, AABBMeshNode>)
+                {
+                    copy.mesh = srcNode.mesh;
+                    // aabbTree is a unique_ptr; we rely on the renderer never depending
+                    // on supermodel-sourced collision trees. Leave null.
+                }
+                // DummyNode and CameraNode have no extra fields.
 
-                cloned->data = std::move(clonedNode);
+                cloned->data = std::move(copy);
             },
             source->data);
 

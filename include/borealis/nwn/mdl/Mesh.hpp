@@ -91,6 +91,15 @@ namespace borealis::nwn::mdl
         std::vector<Face> faces; ///< Triangle faces with adjacency.
         std::vector<uint16_t> indices; ///< Flat triangle indices (3 per face).
 
+        /// Per-vertex tangent vectors for normal mapping (NWN:EE `m_hTangentToken`).
+        /// Populated when the mesh's renderhint is `normalandspecmapped` or
+        /// `normaltangents` and the binary file carried baked tangent data.
+        std::vector<glm::vec3> tangents;
+
+        /// Per-vertex handedness sign (+1.0 / -1.0) paired with `tangents`
+        /// (NWN:EE `m_hHandednessToken`).
+        std::vector<float> handedness;
+
         /**
          * @brief Maps expanded vertex index to original vertex index.
          *
@@ -128,6 +137,25 @@ namespace borealis::nwn::mdl
      * Used in AABBMesh nodes to provide hierarchical collision testing.
      * Interior nodes have left/right children; leaf nodes have a face index.
      */
+    /**
+     * @brief AABB split-direction bitmask (spec §AABB Node Fields).
+     *
+     * The `direction` field on an AABB entry is encoded as `1 << bit` where
+     * bits 0..2 map to +X/+Y/+Z and bits 3..5 map to -X/-Y/-Z. Decoders may
+     * use this bitmask to reconstruct which axis the split plane lives on,
+     * and in which direction the child bounds lie relative to this node.
+     */
+    enum class AABBDirection : uint32_t
+    {
+        None = 0,
+        PositiveX = 1u << 0, ///< Child bounds lie on the +X side of the split.
+        PositiveY = 1u << 1, ///< Child bounds lie on the +Y side.
+        PositiveZ = 1u << 2, ///< Child bounds lie on the +Z side.
+        NegativeX = 1u << 3, ///< Child bounds lie on the -X side.
+        NegativeY = 1u << 4, ///< Child bounds lie on the -Y side.
+        NegativeZ = 1u << 5, ///< Child bounds lie on the -Z side.
+    };
+
     struct AABBEntry
     {
         glm::vec3 boundMin{0.0f}; ///< Bounding box minimum corner.
@@ -135,8 +163,151 @@ namespace borealis::nwn::mdl
         std::unique_ptr<AABBEntry> left; ///< Left child node (nullptr for leaves).
         std::unique_ptr<AABBEntry> right; ///< Right child node (nullptr for leaves).
         uint32_t leafFace{0xFFFFFFFF}; ///< Face index if leaf (0xFFFFFFFF if not leaf).
-        uint32_t plane{0}; ///< Split plane information.
+
+        /// Split-plane bitmask — see AABBDirection. Stored as raw uint32 so
+        /// unknown bit combinations from non-conformant compilers round-trip
+        /// untouched.
+        uint32_t direction{0};
+
+        /** @brief Check whether this node is a leaf (holds a face index). */
+        [[nodiscard]] auto isLeaf() const -> bool
+        {
+            return leafFace != 0xFFFFFFFFu;
+        }
+
+        /** @brief Return the split direction as a typed bitmask. */
+        [[nodiscard]] auto directionMask() const -> AABBDirection
+        {
+            return static_cast<AABBDirection>(direction);
+        }
     };
+
+    /**
+     * @brief Walkmesh surface types for `multimaterial` lists on AABB nodes.
+     *
+     * Every face of a walkmesh AABB carries a material index pointing into the
+     * node's `multimaterial` string list. The names below are the canonical
+     * entries observed in the NWN / NWN:EE corpus; unknown names should fall
+     * back to `Unknown` without rejecting the file.
+     */
+    enum class WalkSurfaceType : uint8_t
+    {
+        Unknown = 0,
+        Dirt,
+        Obscuring,
+        Grass,
+        Stone,
+        Wood,
+        Water,
+        Nonwalk,
+        Transparent,
+        Carpet,
+        Metal,
+        Puddles,
+        Swamp,
+        Mud,
+        Leaves,
+        Lava,
+        BottomlessPit,
+        DeepWater,
+        Door,
+        Snow,
+        Sand,
+        Trigger,
+        BareBones,
+        Stonebridge,
+        Temp1,
+        Temp2,
+        Temp3,
+        Temp4,
+        Temp5,
+        Temp6,
+        Temp7,
+    };
+
+    /** @brief Convert a surface-type string from ASCII `multimaterial` to the enum. */
+    inline auto walkSurfaceTypeFromName(std::string_view name) -> WalkSurfaceType
+    {
+        auto iequals = [](std::string_view a, std::string_view b)
+        {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                char ca = a[i];
+                char cb = b[i];
+                if ('A' <= ca && ca <= 'Z')
+                    ca = static_cast<char>(ca - 'A' + 'a');
+                if ('A' <= cb && cb <= 'Z')
+                    cb = static_cast<char>(cb - 'A' + 'a');
+                if (ca != cb)
+                    return false;
+            }
+            return true;
+        };
+
+        if (iequals(name, "Dirt"))
+            return WalkSurfaceType::Dirt;
+        if (iequals(name, "Obscuring"))
+            return WalkSurfaceType::Obscuring;
+        if (iequals(name, "Grass"))
+            return WalkSurfaceType::Grass;
+        if (iequals(name, "Stone"))
+            return WalkSurfaceType::Stone;
+        if (iequals(name, "Wood"))
+            return WalkSurfaceType::Wood;
+        if (iequals(name, "Water"))
+            return WalkSurfaceType::Water;
+        if (iequals(name, "Nonwalk"))
+            return WalkSurfaceType::Nonwalk;
+        if (iequals(name, "Transparent"))
+            return WalkSurfaceType::Transparent;
+        if (iequals(name, "Carpet"))
+            return WalkSurfaceType::Carpet;
+        if (iequals(name, "Metal"))
+            return WalkSurfaceType::Metal;
+        if (iequals(name, "Puddles"))
+            return WalkSurfaceType::Puddles;
+        if (iequals(name, "Swamp"))
+            return WalkSurfaceType::Swamp;
+        if (iequals(name, "Mud"))
+            return WalkSurfaceType::Mud;
+        if (iequals(name, "Leaves"))
+            return WalkSurfaceType::Leaves;
+        if (iequals(name, "Lava"))
+            return WalkSurfaceType::Lava;
+        if (iequals(name, "BottomlessPit"))
+            return WalkSurfaceType::BottomlessPit;
+        if (iequals(name, "DeepWater"))
+            return WalkSurfaceType::DeepWater;
+        if (iequals(name, "Door"))
+            return WalkSurfaceType::Door;
+        if (iequals(name, "Snow"))
+            return WalkSurfaceType::Snow;
+        if (iequals(name, "Sand"))
+            return WalkSurfaceType::Sand;
+        if (iequals(name, "Trigger"))
+            return WalkSurfaceType::Trigger;
+        if (iequals(name, "BareBones"))
+            return WalkSurfaceType::BareBones;
+        if (iequals(name, "Stonebridge"))
+            return WalkSurfaceType::Stonebridge;
+        if (iequals(name, "Temp1"))
+            return WalkSurfaceType::Temp1;
+        if (iequals(name, "Temp2"))
+            return WalkSurfaceType::Temp2;
+        if (iequals(name, "Temp3"))
+            return WalkSurfaceType::Temp3;
+        if (iequals(name, "Temp4"))
+            return WalkSurfaceType::Temp4;
+        if (iequals(name, "Temp5"))
+            return WalkSurfaceType::Temp5;
+        if (iequals(name, "Temp6"))
+            return WalkSurfaceType::Temp6;
+        if (iequals(name, "Temp7"))
+            return WalkSurfaceType::Temp7;
+        return WalkSurfaceType::Unknown;
+    }
 
     /**
      * @brief Lens flare configuration for light nodes.

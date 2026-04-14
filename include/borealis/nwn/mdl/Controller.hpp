@@ -112,6 +112,7 @@ namespace borealis::nwn::mdl
     struct ScaleController
     {
         std::vector<ScaleKeyframe> keyframes; ///< Scale keyframes.
+        bool isBezier{false}; ///< Use Hermite interpolation if true.
     };
 
     /**

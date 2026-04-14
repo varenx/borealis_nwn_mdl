@@ -76,6 +76,13 @@ namespace borealis::nwn::mdl::internal
             }
         }
 
+        // Stamp each animation with the owning model's animationScale so
+        // supermodel-inherited animations retain their authored scale after merge.
+        for (auto& anim : model.animations)
+        {
+            anim.animationScale = model.animationScale;
+        }
+
         return model;
     }
 
@@ -243,7 +250,11 @@ namespace borealis::nwn::mdl::internal
                 if (!times || !values)
                     continue;
 
-                int actualColumns = key.columns > 0x10 ? key.columns - 0x10 : key.columns;
+                const bool isBezier = key.columns > 0x10;
+                const int actualColumns = isBezier ? key.columns - 0x10 : key.columns;
+                // Bezier keys span 3 * actualColumns floats: value, inTangent,
+                // outTangent. Linear keys span actualColumns.
+                const int stride = isBezier ? actualColumns * 3 : actualColumns;
 
                 switch (static_cast<ControllerType>(key.type))
                 {
@@ -251,14 +262,22 @@ namespace borealis::nwn::mdl::internal
                     if (actualColumns >= 3)
                     {
                         PositionController pc;
-                        pc.isBezier = key.columns > 0x10;
+                        pc.isBezier = isBezier;
                         for (int i = 0; i < key.rows; i++)
                         {
+                            const float* row = values + i * stride;
                             PositionKeyframe kf;
                             kf.time = times[i];
-                            kf.value =
-                                glm::vec3(values[i * actualColumns], values[i * actualColumns + 1],
-                                          values[i * actualColumns + 2]);
+                            kf.value = glm::vec3(row[0], row[1], row[2]);
+                            if (isBezier)
+                            {
+                                kf.inTangent = glm::vec3(row[actualColumns + 0],
+                                                         row[actualColumns + 1],
+                                                         row[actualColumns + 2]);
+                                kf.outTangent = glm::vec3(row[2 * actualColumns + 0],
+                                                          row[2 * actualColumns + 1],
+                                                          row[2 * actualColumns + 2]);
+                            }
                             pc.keyframes.emplace_back(kf);
                         }
                         node.positionController = std::move(pc);
@@ -270,11 +289,21 @@ namespace borealis::nwn::mdl::internal
                         OrientationController oc;
                         for (int i = 0; i < key.rows; i++)
                         {
+                            const float* row = values + i * stride;
                             OrientationKeyframe kf;
                             kf.time = times[i];
-                            kf.value = glm::quat(
-                                values[i * actualColumns + 3], values[i * actualColumns],
-                                values[i * actualColumns + 1], values[i * actualColumns + 2]);
+                            kf.value = glm::quat(row[3], row[0], row[1], row[2]);
+                            if (isBezier)
+                            {
+                                kf.inTangent = glm::quat(row[actualColumns + 3],
+                                                         row[actualColumns + 0],
+                                                         row[actualColumns + 1],
+                                                         row[actualColumns + 2]);
+                                kf.outTangent = glm::quat(row[2 * actualColumns + 3],
+                                                          row[2 * actualColumns + 0],
+                                                          row[2 * actualColumns + 1],
+                                                          row[2 * actualColumns + 2]);
+                            }
                             oc.keyframes.emplace_back(kf);
                         }
                         node.orientationController = std::move(oc);
@@ -284,11 +313,18 @@ namespace borealis::nwn::mdl::internal
                     if (actualColumns >= 1)
                     {
                         ScaleController sc;
+                        sc.isBezier = isBezier;
                         for (int i = 0; i < key.rows; i++)
                         {
+                            const float* row = values + i * stride;
                             ScaleKeyframe kf;
                             kf.time = times[i];
-                            kf.value = values[i * actualColumns];
+                            kf.value = row[0];
+                            if (isBezier)
+                            {
+                                kf.inTangent = row[actualColumns];
+                                kf.outTangent = row[2 * actualColumns];
+                            }
                             sc.keyframes.emplace_back(kf);
                         }
                         node.scaleController = std::move(sc);
@@ -685,6 +721,26 @@ namespace borealis::nwn::mdl::internal
             }
         }
 
+        // NWN:EE tangent / handedness data (volatile block).
+        if (header.tangentToken != 0xFFFFFFFF)
+        {
+            if (const auto* tan = resolveRawPtr<float>(header.tangentToken))
+            {
+                mesh.tangents.reserve(header.vertexCount);
+                for (uint16_t i = 0; i < header.vertexCount; ++i)
+                {
+                    mesh.tangents.emplace_back(tan[i * 3 + 0], tan[i * 3 + 1], tan[i * 3 + 2]);
+                }
+            }
+        }
+        if (header.handednessToken != 0xFFFFFFFF)
+        {
+            if (const auto* h = resolveRawPtr<float>(header.handednessToken))
+            {
+                mesh.handedness.assign(h, h + header.vertexCount);
+            }
+        }
+
         auto faces = readArray<FaceData>(header.faces);
         mesh.faces.reserve(faces.size());
         for (const auto& f : faces)
@@ -835,7 +891,7 @@ namespace borealis::nwn::mdl::internal
         entry->boundMin = glm::vec3(data->boundMin.x, data->boundMin.y, data->boundMin.z);
         entry->boundMax = glm::vec3(data->boundMax.x, data->boundMax.y, data->boundMax.z);
         entry->leafFace = data->leafFace;
-        entry->plane = data->plane;
+        entry->direction = data->direction;
 
         entry->left = parseAABBTree(data->leftOffset);
         entry->right = parseAABBTree(data->rightOffset);

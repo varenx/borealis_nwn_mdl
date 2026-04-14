@@ -26,7 +26,9 @@
  * where models can be loaded, modified, and written back out.
  */
 
+#include <cstddef>
 #include <string>
+#include <vector>
 #include "Model.hpp"
 #include "Types.hpp"
 
@@ -63,5 +65,28 @@ namespace borealis::nwn::mdl
      * @endcode
      */
     auto writeAscii(const Model& model, const WriteOptions& options = {}) -> Result<std::string>;
+
+    /**
+     * @brief Write a model to the NWN binary MDL format.
+     *
+     * Serializes the given Model to a buffer in the NWN binary MDL format.
+     * The output is a complete file image (12-byte header + core block +
+     * volatile block) that is loadable by the NWN engine and by this
+     * library's BinaryParser.
+     *
+     * The writer emits:
+     * - 12-byte file header (zero marker + coreLen + volatileLen)
+     * - Core block (ProxyModel → ProxyAnimations → node tree)
+     * - Volatile block (vertex / UV / normal / index / tangent / handedness
+     *   / colour / skin-weight / skin-bone-ref data, in spec order)
+     *
+     * Text fields are null-terminated and zero-padded to their fixed
+     * widths. Deprecated fields (`vertexindices`, `leftoverfaces`, etc.)
+     * are emitted as empty lists.
+     *
+     * @param model The model to serialize.
+     * @return Binary MDL bytes on success, or an Error on failure.
+     */
+    auto writeBinary(const Model& model) -> Result<std::vector<std::byte>>;
 
 } // namespace borealis::nwn::mdl

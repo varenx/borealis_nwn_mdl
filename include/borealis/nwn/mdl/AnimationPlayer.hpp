@@ -325,6 +325,7 @@ namespace borealis::nwn::mdl
     private:
         void applyAnimation();
         void applyAnimationToNode(const Node* animNode, const Node* modelNode);
+        static auto findNodeByName(const Node* root, const std::string& name) -> const Node*;
         void calculateBoneMatrices();
         void calculateBoneMatricesRecursive(const Node* node, const glm::mat4& parentTransform);
         void processEvents(float prevTime, float currTime);

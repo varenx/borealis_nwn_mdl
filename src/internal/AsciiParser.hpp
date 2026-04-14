@@ -69,6 +69,10 @@ namespace borealis::nwn::mdl::internal
         void parseColors(MeshData& mesh, int count);
         void parseWeights(SkinMeshNode& node, int count);
         void parseConstraints(DanglyMeshNode& node, int count);
+        auto parseAABBEntry() -> std::unique_ptr<AABBEntry>;
+        void parseMultiMaterial(AABBMeshNode& node, int count);
+        void parseNormals(MeshData& mesh, int count);
+        void parseTangents(MeshData& mesh, int count);
         static void expandMesh(MeshData& mesh);
 
         void parseControllerKey(NodeBase& node, std::string_view keyType);

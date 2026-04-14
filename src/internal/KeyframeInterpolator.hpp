@@ -121,6 +121,20 @@ namespace borealis::nwn::mdl::internal
         return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1;
     }
 
+    // Hermite spline interpolation for scalar bezier curves
+    inline auto hermiteInterpolate(float p0, float m0, float p1, float m1, float t) -> float
+    {
+        float t2 = t * t;
+        float t3 = t2 * t;
+
+        float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+        float h10 = t3 - 2.0f * t2 + t;
+        float h01 = -2.0f * t3 + 3.0f * t2;
+        float h11 = t3 - t2;
+
+        return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1;
+    }
+
     // Interpolate position from keyframes
     inline auto interpolatePosition(const PositionController& controller, float time) -> glm::vec3
     {
@@ -189,6 +203,13 @@ namespace borealis::nwn::mdl::internal
         }
 
         float t = calculateFactor(keyframes, idx1, idx2, time);
+
+        if (controller.isBezier)
+        {
+            return hermiteInterpolate(keyframes[idx1].value, keyframes[idx1].outTangent,
+                                      keyframes[idx2].value, keyframes[idx2].inTangent, t);
+        }
+
         return interpolate(keyframes[idx1].value, keyframes[idx2].value, t);
     }
 

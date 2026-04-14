@@ -42,9 +42,12 @@ namespace borealis::nwn::mdl::internal
         float x, y, z;
     };
 
+    // Binary on-disk quaternion layout is xyzw (spec nwn-mdl-format v5 §qbone_ref_inv,
+    // §Base Animated Controllers). Fields must stay in this order because this struct
+    // is read directly from #pragma pack(1) binary buffers.
     struct Quaternion
     {
-        float w, x, y, z;
+        float x, y, z, w;
     };
 
     struct ArrayHeader
@@ -69,7 +72,10 @@ namespace borealis::nwn::mdl::internal
 
     struct ModelHeader : GeometryHeader
     {
-        uint8_t flags[2];
+        // Deprecated: on-disk bytes 112 (m_bIsTile) and 113 (m_bIsCharacter).
+        // Per the NWN MDL v5 spec these fields may contain garbage from the
+        // original 32-bit heap. Use `classification` (m_nTypeMask) instead.
+        uint8_t deprecatedTileCharFlags[2];
         uint8_t classification;
         uint8_t fog;
         uint32_t refCount;
@@ -207,12 +213,15 @@ namespace borealis::nwn::mdl::internal
         uint32_t tvertsOffset[4];
         uint32_t normalsOffset;
         uint32_t colorsOffset;
-        uint32_t bumpmapAnim1Offset;
-        uint32_t bumpmapAnim2Offset;
-        uint32_t bumpmapAnim3Offset;
-        uint32_t bumpmapAnim4Offset;
-        uint32_t bumpmapAnim5Offset;
-        uint32_t bumpmapAnim6Offset;
+        // NWN:EE tangent-related volatile tokens. The three *basisRow fields and
+        // *halfAngleToken are deprecated holdovers from original NWN; current
+        // engines only use tangentToken and handednessToken.
+        uint32_t tangentBasisRow1Token; ///< Deprecated (m_hTangentBasisRow1).
+        uint32_t tangentBasisRow2Token; ///< Deprecated (m_hTangentBasisRow2).
+        uint32_t tangentBasisRow3Token; ///< Deprecated (m_hTangentBasisRow3).
+        uint32_t tangentToken; ///< NWN:EE volatile offset to float[N*3] tangents.
+        uint32_t halfAngleToken; ///< Deprecated (m_hHalfAngleToken).
+        uint32_t handednessToken; ///< NWN:EE volatile offset to float[N] handedness.
         uint8_t lightMapped;
         uint8_t rotateTexture;
         uint16_t pad2;
@@ -265,7 +274,7 @@ namespace borealis::nwn::mdl::internal
         uint32_t leftOffset;
         uint32_t rightOffset;
         uint32_t leafFace;
-        uint32_t plane;
+        uint32_t direction; ///< Spec: split-axis bitmask (see AABBDirection).
     };
 
 #pragma pack(pop)

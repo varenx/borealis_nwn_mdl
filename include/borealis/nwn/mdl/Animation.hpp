@@ -60,6 +60,11 @@ namespace borealis::nwn::mdl
         float transitionTime{0.25f}; ///< Blend time when transitioning to this animation.
         std::string animRoot; ///< Root node name (may differ from model root).
 
+        /// Uniform scale applied to animation-controller positions at playback time.
+        /// Captured from the owning model's `setanimationscale` at load/merge time so
+        /// animations inherited from a supermodel retain the supermodel's scale.
+        float animationScale{1.0f};
+
         std::vector<AnimationEvent> events; ///< Timed events during playback.
 
         /**

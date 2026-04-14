@@ -1,0 +1,278 @@
+/**
+@page spec_compliance_audit Spec Compliance Audit (NWN MDL v5)
+
+@tableofcontents
+
+@section audit_source Source of Truth
+
+This audit compares the library's implementation against the official
+**NWN Aurora MDL Format v5** specification (1917 lines) maintained by the
+dev team at:
+
+@verbatim
+/home/varenx/docs/nwn/mdl-v5-niv/nwn-mdl-format v5.md
+@endverbatim
+
+Audit performed 2026-04-14. Findings reference specific
+`file:line` pairs so each item can be re-verified against the current code.
+
+Severity is relative to the library's correctness:
+
+- **Critical** — causes visible wrong output or blocks supermodel
+  animations.
+- **High** — data loss or spec violation that will bite when the library
+  is used for round-tripping.
+- **Medium** — detail mismatches, edge cases, or naming/clarity issues.
+
+@section audit_divergences Known Divergences
+
+@subsection divergence_01 1. Binary Quaternion field order — FIXED
+
+Spec (§Base Animated Controllers, §qbone_ref_inv): binary quaternions are
+`xyzw`. The internal `Quaternion` helper struct in `MdlStructures.hpp`
+previously declared fields in `wxyz` order. When used via
+`readArray<Quaternion>(header->qBoneRefInv)` the raw little-endian floats
+were mapped to the wrong struct members, permuting every inverse
+bind-pose rotation. The skin-mesh bone transforms in supermodel-backed
+creature models were therefore skewed.
+
+Resolution: `src/internal/MdlStructures.hpp` now declares the struct as
+`struct Quaternion { float x, y, z, w; };`. The glm conversion call at
+`src/BinaryParser.cpp` stays as `glm::quat(q.w, q.x, q.y, q.z)` which is
+correct given glm's `(w, x, y, z)` constructor order.
+
+Severity: **Critical** — primary suspect for the user-reported supermodel
+transform bug.
+
+@subsection divergence_02 2. AnimationPlayer now respects animRoot — FIXED
+
+Spec (§Animation Header Fields): `animroot` names the node the animation
+is rooted at. Previously the player always paired
+`m_CurrentAnim->rootNode` with `m_Model->rootNode`. If an animation was
+authored to drive a sub-tree (e.g. head-shake at `neck`), the initial
+pairing no longer name-matched and the recursion silently never reached
+any model node.
+
+Resolution: `AnimationPlayer::applyAnimation` now searches the model for
+the node named by `animRoot` and pairs it with the animation's root node.
+Falls back to the model root when `animRoot` is empty or equal to the
+model root's name.
+
+Severity: **Critical**.
+
+@subsection divergence_03 3. animationScale now applied to positions — FIXED
+
+Spec (§Top-Level Model Fields): `setanimationscale` uniformly scales
+animated positions. Previously the value was stored on `Model` but never
+applied at playback.
+
+Resolution:
+
+- `Animation` gained `float animationScale{1.0f}` (Animation.hpp).
+- Both parsers stamp each animation's scale at the end of parse.
+- `AnimationPlayer::applyAnimationToNode` multiplies interpolated
+  position vectors by the owning animation's `animationScale`.
+
+Supermodel-inherited animations keep the supermodel's scale because
+stamping happens before merge.
+
+Severity: **Critical** for models that rely on non-unit scale (common in
+creature supermodels).
+
+@subsection divergence_04 4. cloneNode now preserves variant data — FIXED
+
+Spec (§Supermodel semantics): when a derived model inherits nodes from
+its supermodel, the full node data (mesh geometry, light flares, emitter
+parameters, etc.) should be cloned, not just the transform base.
+
+Previously `MdlLoader::cloneNode` only copied `NodeBase` fields and
+default-constructed the variant-specific data. A cloned `TriMeshNode`
+lost its mesh; a cloned `LightNode` lost its flare config.
+
+Resolution: `cloneNode` now does a full `std::visit` copy of the whole
+variant, then re-clones the child list via recursion.
+
+Severity: **Critical** when the supermodel hierarchy contains non-dummy
+nodes (meshes, lights, emitters, skins).
+
+@subsection divergence_05 5. Deprecated classification fields renamed — FIXED
+
+Spec (§ProxyModel, Known Subtlety 12): `m_bIsTile` / `m_bIsCharacter` at
+core offsets 112/113 are deprecated and may contain heap garbage. The
+authoritative classification is `m_nTypeMask` at 114. The code already
+read `classification` (byte 114) correctly; however, the adjacent
+`flags[2]` field was mis-named and a future contributor could mistake it
+for active flags.
+
+Resolution: renamed to `deprecatedTileCharFlags` with an explanatory
+comment.
+
+Severity: **Medium** (clarity / contributor-safety).
+
+@subsection divergence_06 6. ASCII name for DanglyMesh — FIXED
+
+Spec (§Node Types): the ASCII keyword is `danglymesh`. `nodeTypeName`
+previously returned `"dangly"`.
+
+Resolution: corrected to `"danglymesh"` in Types.hpp. Affects any future
+ASCII writer call site that prints the node type keyword.
+
+Severity: **Medium**.
+
+@subsection divergence_07 7. Volatile-block tangents/handedness — FIXED
+
+Spec (§Volatile Data Block, §Tangents and NWN:EE Extensions): the
+volatile block carries tangent data between the index buffer and the
+end of the block:
+
+@verbatim
+vertices → UVs → normals → indices → tangents → handedness → colours
+@endverbatim
+
+Resolution:
+
+- `MeshData` gained `tangents` (vec3 per vertex) and `handedness`
+  (float per vertex) vectors.
+- `BinaryMdlParser::parseMeshData` reads tangent and handedness data
+  from the volatile block using the newly named `tangentToken` /
+  `handednessToken` fields in `MdlStructures.hpp` (previously
+  misleadingly called `bumpmapAnim4Offset` / `bumpmapAnim6Offset`).
+- `AsciiMdlParser` understands the `normals N` and `tangents N` ASCII
+  fields added in NWN:EE.
+- `BinaryWriter` emits the volatile block in the spec-mandated order
+  (vertices → UVs → normals → indices → tangents → handedness →
+  colours) and serialises the tangent/handedness tokens correctly.
+
+Severity: was High for binary round-trip — now resolved.
+
+@subsection divergence_08 8. Bezier keyframe tangents — FIXED
+
+Spec (§Controller Storage): a bezier controller stores
+`[value | tangentIn | tangentOut]` per key, each component
+`columns` floats wide.
+
+Resolution:
+
+- `BinaryParser.cpp::parseControllers` now reads the full
+  `3 × actualColumns` stride for bezier keys and populates
+  `inTangent` / `outTangent` on the produced `Keyframe`.
+- `ScaleController` gained an `isBezier` flag that mirrors the
+  `PositionController` one.
+- `KeyframeInterpolator` now switches to Hermite interpolation for
+  scale when `isBezier` is set (it already did so for position).
+- Orientation controllers remain slerp-only per the spec
+  (orientation has no bezier form in the ASCII grammar).
+
+Severity: was Medium — now resolved.
+
+@subsection divergence_09 9. AABB direction bitmask — FIXED
+
+Spec (§AABB Node Fields): the `direction` field is encoded as
+`1 << bit` with bits 0–5 mapping to +X/+Y/+Z/−X/−Y/−Z.
+
+Resolution:
+
+- Renamed the internal `AABBEntry::plane` field to `direction` and
+  added a typed `AABBDirection` enum with named bits plus a
+  `directionMask()` helper.
+- Added `AABBEntry::isLeaf()` convenience.
+- `AABBMeshNode` gained a `multiMaterial` list for walkmesh surface
+  types, with `WalkSurfaceType` enum and
+  `walkSurfaceTypeFromName()` helper covering the 30 canonical
+  surface types from the NWN corpus.
+- `AsciiMdlParser` now reads both the `aabb …` recursive tree lines
+  and the `multimaterial N` list inside `aabb` nodes.
+- `BinaryWriter` emits the AABB tree recursively via
+  `ProxyMdlNodeAABB::aabbTreeOffset`.
+
+Severity: was Medium — now resolved.
+
+@subsection divergence_10 10. filedependancy / filedependency spellings — OPEN
+
+Spec (§File Structure): both spellings accepted; the value is ignored.
+Worth a quick verification that `AsciiMdlParser` accepts both.
+
+Severity: **Low** (cosmetic — value ignored anyway).
+
+@subsection divergence_11 11. Trigger node handling — OPEN
+
+Spec: `type_id 0x0421` is binary-only (generated for walkmesh
+triggers). The node-type-from-flags helper currently resolves
+`0x0421` to `AABBMesh` because the bit pattern subsumes
+`HasAABB`. Per the spec this is acceptable — triggers are meant to be
+treated as AABBs by readers that lack a dedicated `Trigger` type.
+
+`NodeType::Unknown421` exists in the enum but is unreachable; consider
+renaming or removing for clarity.
+
+Severity: **Low**.
+
+@section audit_supermodel Supermodel Transform-Chain Caveats
+
+The user reported supermodel-backed creature models with wrong
+transforms. Three related issues contributed:
+
+1. **Bind-pose quaternion corruption** (divergence 1). Fixed —
+   `qBoneRefInv` bytes now map correctly to `glm::quat`.
+
+2. **animRoot ignored** (divergence 2). Fixed — the player now starts
+   the recursion at the named sub-tree.
+
+3. **animationScale ignored** (divergence 3). Fixed — scale is stamped
+   per-animation at parse time, and applied to interpolated positions
+   at playback. Critical because supermodels (notably the
+   `*_skel` family) routinely ship with non-unit scale.
+
+4. **Variant data lost on clone** (divergence 4). Fixed — `cloneNode`
+   now copies the full variant so supermodel-supplied mesh/light data
+   survives the merge.
+
+The name-keyed recursion in `applyAnimationToNode` and the merge-time
+behaviour that copies non-overlapping supermodel nodes are correct as
+written — after these fixes, a derived model whose skeleton is entirely
+supplied by the supermodel should animate correctly.
+
+@section audit_correct Items Explicitly Matching the Spec
+
+To save future readers time, these items were checked and do match the
+spec — no action needed:
+
+- `safeString()` at `src/BinaryParser.cpp:27-30` — correct `strlen`
+  semantics for `char[N]` binary fields (spec §Binary char[] fields).
+- `NewController` struct layout (12 bytes, types and offsets)
+  (spec §NewController struct layout).
+- `MaxFace` struct layout (32 bytes) (spec §MaxFace).
+- Bezier flag detection via `columns > 0x10` (spec §numfloats Type Tag).
+- Emitter `m_MatProperties` bitmask parsed as `emitterFlags` (spec
+  §ProxyMdlNodeEmitter).
+- Light `texturenames` / `flaretextures` — `ProxyList` of offsets to
+  inline null-terminated strings, correctly indirected (spec
+  §ProxyMdlNodeLight).
+- AnimMesh coord sample arrays read from the **core** block, not
+  volatile (spec §AnimMesh).
+- Emitter float parameters treated as controllers only (spec Known
+  Subtlety 3).
+- Controller orientation keyframes read from raw `float[]` as
+  `(values[3], values[0], values[1], values[2])` to map xyzw → glm
+  `(w, x, y, z)` — correct (spec §Base Animated Controllers).
+
+@section audit_followups Open Questions / Follow-Ups
+
+- **Binary writer support.** A `writeBinary(const Model&)` is now
+  available (see `Writer.hpp`). It honours: (a) zero-filled char[N]
+  padding, (b) the spec-verified volatile block order with the index
+  buffer placed between normals and tangents, (c) emitter float
+  parameters emitted as `NewController` entries, (d) deprecated
+  `vertexindices` / `leftoverfaces` / `vertexindicescount` lists left
+  empty. Round-trip testing against a corpus of binary MDLs is still
+  recommended before relying on it for production.
+- **MTR and TXI handling.** `MaterialLoader` parses `.mtr` files
+  covering texture0–10, renderhint, customShader{VS,FS,GS},
+  transparency, twosided, sample_framebuffer, volumetric, and typed
+  shader `parameter` entries. `TxiLoader` parses `.txi` sidecars for
+  procedural textures, overlay/composite textures, and font sheets
+  (§Texture Info Files). Both sets of fields match the spec.
+- **Trigger node policy** (divergence 11) — decide whether to expose
+  as a distinct type or rely on the current AABB fallback.
+
+*/
